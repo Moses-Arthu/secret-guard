@@ -1,3 +1,7 @@
+
+
+
+
 """Checks file names and lines of text. Knows nothing about Git."""
 
 import hashlib

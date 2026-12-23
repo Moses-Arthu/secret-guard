@@ -1,30 +1,103 @@
 # secret-guard
 
-Checks every `git commit` for passwords, API keys and other secrets. If it finds one, it tells you which file and line is the problem, then stops the commit.
+secret-guard stops passwords, API keys and other sensitive information from being committed to Git by mistake.
 
-Needs Python 3.9+ and Git.
+It runs automatically on every `git commit`. If it finds a secret, it blocks the commit and tells you which file and line caused it, and how to fix it. The check runs on your own computer, so the secret is caught before it reaches GitHub.
+
+It works with projects in any language, including Java, Python and JavaScript. It needs Python 3.9+ and Git on your computer.
+
+**What it catches**
+
+- API keys and tokens, including AWS, GitHub, Google, Stripe, Slack, Azure, npm and Docker
+- Hardcoded values in variables such as `API_KEY`, `EMAIL_PASS`, `DB_PASSWORD` and `ENCRYPTION_KEY`
+- Secrets in Java and Spring files, such as `application.properties`, `application.yml` and `setPassword("...")`
+- Real values from your ignored files, such as `.env`, copied into any other file
+- Files that should stay private, such as `.env`, key stores and private keys
+- Database URLs containing passwords, and payment card numbers
+- Secrets pasted into commit messages
+
+No scanner catches everything, so treat it as a safety net alongside good habits.
 
 ## Setup
 
-Install it from this folder:
+You need Python 3.9+ and Git. Run these in a terminal, including the one built into VS Code, IntelliJ or PyCharm.
+
+**1. Install it, once per computer:**
 
 ```
-pip install .
+pip install git+https://github.com/Moses-Arthu/secret-guard.git
 ```
 
-Then, in each repo you want to protect (once per clone):
+**2. Turn it on, once in each project:**
 
 ```
 secret-guard install
 ```
 
-Every commit in that repo is now checked. `secret-guard uninstall` turns it off. After updating secret-guard, run `secret-guard install` again.
+If you see `command not found`, use `python -m secret_guard.cli install` instead.
+
+**3. Check what is already in the project:**
+
+```
+secret-guard scan --all
+secret-guard scan --history
+```
+
+Every commit in that project is now checked, including commits made with your editor's Commit button. `secret-guard uninstall` turns it off.
+
+Java projects need nothing in `pom.xml` or `build.gradle`.
+
+## Keep private files out of Git
+
+Add these lines to the project's `.gitignore`, so Git refuses to stage the files at all:
+
+```
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+```
+
+To test it, run `git add .env`. Git should say the path is ignored. If someone forces the file in with `git add -f`, secret-guard blocks the commit.
+
+### If `.env` was already committed
+
+`.gitignore` has no effect on files Git already tracks. Check with:
+
+```
+git ls-files .env
+```
+
+If that prints `.env` and you **have not pushed**, this undoes your unpushed commits, keeps your changes staged, and takes `.env` out:
+
+```
+git reset --soft origin/main
+git restore --staged .env
+```
+
+Replace `main` if your branch has another name. Then commit again.
+
+If you **have pushed**, replace every password and key in that file with a new one. Then stop tracking it:
+
+```
+git rm --cached .env
+git commit -m "Stop tracking .env"
+```
 
 ## Where secrets belong
 
-- `.env` holds the real values on your computer. It is always blocked from commits, so add it to `.gitignore`.
+- `.env` holds the real values on your computer. It is always blocked from commits.
 - `.env.example` lists the names without values, such as `API_KEY=`. This one is safe to commit.
-- Your code reads values by name, such as `os.environ["API_KEY"]`.
+- Your code reads values by name, such as `os.environ["API_KEY"]` in Python, `System.getenv("API_KEY")` in Java or `${API_KEY}` in Spring files.
+
+Java and Spring Boot do not read `.env` by default. Set the values in your editor's run configuration, or add a library that loads `.env`.
+
+secret-guard reads your ignored settings files (`.env`, `application-local.yml` and similar) so it can spot those values elsewhere. It only holds them in memory during the check, and never saves, shows or sends them.
 
 ## What it does
 
@@ -34,6 +107,25 @@ Every commit in that repo is now checked. `secret-guard uninstall` turns it off.
 | Warns | Random-looking strings, and vague names (`MY_KEY`, `REDIS_AUTH`, `USER_PIN`) whose value contains a digit |
 
 The commit message is checked too.
+
+## If your computer uses a shared hooks folder
+
+Some company laptops point Git at a shared hooks folder. `secret-guard install` then changes nothing and tells you so. Do not edit that folder yourself: ask whoever manages it to add secret-guard.
+
+Until then, this adds a command that checks first and then commits. The company hooks still run:
+
+```
+git config --global alias.safe-commit '!secret-guard scan --staged && git commit'
+```
+
+Use it in place of `git commit`:
+
+```
+git add .
+git safe-commit -m "your message"
+```
+
+A plain `git commit` and your editor's Commit button are **not** checked by secret-guard on these computers. `safe-commit` checks files, but not the commit message.
 
 ## Commands
 
@@ -56,6 +148,16 @@ rule: random-string | reason: too noisy in this repo
 ```
 
 Only allow things that are not real secrets.
+
+## Updating
+
+```
+pip install --upgrade git+https://github.com/Moses-Arthu/secret-guard.git
+```
+
+Then run `secret-guard install` again in each project.
+
+If you change secret-guard itself, raise the version in `pyproject.toml` and `secret_guard/__init__.py`. Otherwise pip will not update people who already have it.
 
 ## Adding rules
 
@@ -86,3 +188,4 @@ For every repo, edit `RULES` or `RISKY_FILES` in `secret_guard/patterns.py`.
 pip install -e ".[dev]"
 pytest
 ```
+ 

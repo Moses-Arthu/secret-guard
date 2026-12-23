@@ -1,0 +1,106 @@
+"""Command line entry point. Exit codes: 0 fine, 1 secrets found, 2 could not check."""
+
+import argparse
+import re
+import sys
+from dataclasses import replace
+from pathlib import Path
+from typing import Iterator, List
+
+from . import __version__, allowlist, custom_rules, git_utils, installer
+from .patterns import RULES
+from .report import build_report
+from .scanner import MESSAGE, Finding, scan_file, scan_filename, scan_lines
+
+SETTINGS_FILES = (allowlist.FILENAME, custom_rules.FILENAME)
+
+
+def _message_lines(file: str):
+    text = Path(file).read_text(encoding="utf-8", errors="replace")
+    # `git commit -v` adds the whole diff below this line; it is not part of the message.
+    text = re.split(r"(?m)^. -+ >8 -+$", text)[0]
+    return list(enumerate(text.split("\n"), 1))
+
+
+def _search_history(root: Path, rules) -> Iterator[Finding]:
+    for commit, path in git_utils.history_file_names(root):
+        finding = scan_filename(path)
+        if finding:
+            yield replace(finding, commit=commit)
+    for commit, path, number, text in git_utils.history_lines(root):
+        if scan_filename(path):
+            continue  # already reported as a whole file
+        for finding in scan_lines(path, [(number, text)], rules):
+            yield replace(finding, commit=commit)
+    for commit, lines in git_utils.history_messages(root):
+        for finding in scan_lines(MESSAGE, lines, rules):
+            yield replace(finding, commit=commit)
+
+
+def _find(root: Path, mode: str, message_file: str, rules) -> List[Finding]:
+    if mode == "message":
+        return scan_lines(MESSAGE, _message_lines(message_file), rules)
+    if mode == "history":
+        first = {}  # report each secret once, where it first appeared
+        for finding in _search_history(root, rules):
+            first.setdefault((finding.path, finding.rule, finding.fingerprint), finding)
+        return list(first.values())
+
+    findings = []
+    files = git_utils.staged_files(root) if mode == "staged" else git_utils.tracked_files(root)
+    for path, lines in files:
+        if mode == "staged" and path in SETTINGS_FILES:
+            print(f"secret-guard: NOTICE: this commit changes {path}, which controls what gets "
+                  "checked. Make sure that is intended.", file=sys.stderr)
+        findings += scan_file(path, lines, rules)
+    return findings
+
+
+def scan(mode: str, message_file: str = "") -> int:
+    root = git_utils.repo_root()
+    allowed = allowlist.Allowlist.load(root)
+    rules = RULES + custom_rules.load(root)
+    findings = [f for f in _find(root, mode, message_file, rules) if not allowed.allows(f)]
+    if findings:
+        print(build_report(findings, mode), file=sys.stderr)
+    elif mode != "message":  # the file check has already said so
+        print("secret-guard: no secrets found.", file=sys.stderr)
+    return 1 if any(not finding.warn for finding in findings) else 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="secret-guard", description="Stops secrets from being committed to Git."
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("install", help="check every commit in this repo from now on")
+    commands.add_parser("uninstall", help="stop checking commits in this repo")
+    scan_parser = commands.add_parser("scan", help="check for secrets now")
+    target = scan_parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--staged", action="store_true", help="what you are about to commit")
+    target.add_argument("--all", action="store_true", help="every tracked file")
+    target.add_argument("--history", action="store_true", help="every old commit")
+    target.add_argument("--message", metavar="FILE", help="a commit message (used by the hook)")
+    args = parser.parse_args(argv)
+
+    mode = ""
+    if args.command == "scan":
+        mode = next(m for m in ("staged", "all", "history", "message") if getattr(args, m))
+    try:
+        if mode:
+            return scan(mode, args.message)
+        print(installer.install() if args.command == "install" else installer.uninstall())
+        return 0
+    except (
+        git_utils.GitError, allowlist.AllowlistError, custom_rules.RulesError,
+        installer.InstallError, OSError,
+    ) as error:
+        if mode in ("staged", "message"):
+            print("COMMIT BLOCKED: secret-guard could not check this commit.", file=sys.stderr)
+        print(f"secret-guard: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

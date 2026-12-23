@@ -1,0 +1,137 @@
+"""Everything that talks to Git."""
+
+import re
+import subprocess
+from pathlib import Path
+from typing import Dict, Iterable, Iterator, List, Tuple
+
+Lines = List[Tuple[int, str]]
+
+
+class GitError(Exception):
+    pass
+
+
+def git(*args: str, cwd=None) -> bytes:
+    try:
+        result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    except FileNotFoundError:
+        raise GitError("Git is not installed or not on your PATH.") from None
+    if result.returncode:
+        raise GitError(result.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} failed")
+    return result.stdout
+
+
+def repo_root() -> Path:
+    return Path(git("rev-parse", "--show-toplevel").decode("utf-8", "surrogateescape").rstrip("\r\n"))
+
+
+def _names(output: bytes) -> List[str]:
+    return [n.decode("utf-8", "replace") for n in output.split(b"\0") if n]
+
+
+_ESCAPES = {b"n": b"\n", b"t": b"\t", b"r": b"\r", b"a": b"\a", b"b": b"\b", b"f": b"\f", b"v": b"\v"}
+
+
+def _header_path(raw: bytes) -> str:
+    """Decode the path in a '+++ b/...' line, which Git quotes if it has odd characters."""
+    raw = raw.rstrip(b"\t\r")
+    if raw.startswith(b'"'):
+        raw = re.sub(
+            rb"\\([0-7]{3}|.)",
+            lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else _ESCAPES.get(m[1], m[1]),
+            raw[1:-1],
+        )
+    return raw[2:].decode("utf-8", "replace")  # drop "b/"
+
+
+def iter_diff(diff: Iterable[bytes]) -> Iterator[Tuple[str, str, int, str]]:
+    """Yield (commit, path, line number, text) for each added line.
+
+    The commit is only set for `git log` output that marks commits with a NUL byte.
+    """
+    commit, path, number, old_left, new_left = "", "", 0, 0, 0
+    for raw in diff:
+        raw = raw.rstrip(b"\n")
+        if old_left > 0 or new_left > 0:  # inside a hunk
+            if raw.startswith(b"+"):
+                yield commit, path, number, raw[1:].decode("utf-8", "replace")
+                number, new_left = number + 1, new_left - 1
+            elif raw.startswith(b"-"):
+                old_left -= 1
+            elif not raw.startswith(b"\\"):
+                number, old_left, new_left = number + 1, old_left - 1, new_left - 1
+        elif raw.startswith(b"\0"):
+            commit = raw[1:].decode("ascii")
+        elif raw.startswith(b"+++ "):
+            path = _header_path(raw[4:])
+        else:
+            hunk = re.match(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", raw)
+            if hunk:
+                old_left = int(hunk[1] or 1)
+                number = int(hunk[2])
+                new_left = int(hunk[3] or 1)
+
+
+DIFF_OPTIONS = (
+    "-U0", "--no-renames", "--diff-filter=ACMT", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
+)
+
+
+def staged_files(root: Path) -> Iterator[Tuple[str, Lines]]:
+    """Yield each staged file with its added lines, as staged rather than as on disk."""
+    names = _names(
+        git("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMT", cwd=root)
+    )
+    added: Dict[str, Lines] = {}
+    for _, path, number, text in iter_diff(git("diff", "--cached", *DIFF_OPTIONS, cwd=root).split(b"\n")):
+        added.setdefault(path, []).append((number, text))
+    for name in names:
+        yield name, added.get(name, [])
+
+
+def tracked_files(root: Path) -> Iterator[Tuple[str, Lines]]:
+    """Yield every tracked file with all its lines. Binary files get no lines."""
+    for name in _names(git("ls-files", "-z", cwd=root)):
+        file = root / name
+        if file.is_symlink() or not file.is_file():
+            continue
+        data = file.read_bytes()
+        text = "" if b"\0" in data[:8192] else data.decode("utf-8", "replace")
+        yield name, list(enumerate(text.split("\n"), 1))
+
+
+_LOG = ("-c", "log.showRoot=true", "log", "--all", "--reverse", "--date=short")
+
+
+def history_messages(root: Path) -> Iterator[Tuple[str, Lines]]:
+    """Yield (commit, message lines) for every commit."""
+    output = git(*_LOG, "--no-color", "--format=%x01%h, %ad%x02%B", cwd=root)
+    for entry in output.decode("utf-8", "replace").split("\x01")[1:]:
+        commit, _, message = entry.partition("\x02")
+        yield commit, list(enumerate(message.split("\n"), 1))
+
+
+def history_file_names(root: Path) -> Iterator[Tuple[str, str]]:
+    """Yield (commit, path) for every file ever added."""
+    commit = ""
+    output = git(
+        *_LOG, "--format=%x01%h, %ad", "--name-only", "-z", "--no-renames", "--diff-filter=A", cwd=root
+    )
+    for token in output.split(b"\0"):
+        text = token.lstrip(b"\n").decode("utf-8", "replace")
+        if text.startswith("\x01"):
+            commit, _, text = text[1:].partition("\n")
+        if text:
+            yield commit, text
+
+
+def history_lines(root: Path) -> Iterator[Tuple[str, str, int, str]]:
+    """Yield (commit, path, line number, text) for every line ever added."""
+    command = ["git", *_LOG, "--format=%x00%h, %ad", "-p", *DIFF_OPTIONS]
+    # Read as a stream, because a full history can be larger than memory.
+    with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE) as process:
+        yield from iter_diff(process.stdout)
+    if process.returncode:
+        raise GitError("git log failed")

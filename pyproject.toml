@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "secret-guard"
-version = "0.2.0"
+version = "0.3.0"
 description = "Stops secrets from being committed to Git"
 readme = "README.md"
 requires-python = ">=3.9"

@@ -9,7 +9,7 @@ from .patterns import RULES, Rule
 
 FILENAME = ".secretguard-rules"
 BUILT_IN = {rule.id for rule in RULES} | {
-    "secret-variable", "possible-secret", "random-string", "risky-file",
+    "secret-variable", "possible-secret", "random-string", "risky-file", "local-secret",
 }
 
 

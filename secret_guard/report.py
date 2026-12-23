@@ -13,7 +13,9 @@ ENV_LOOKUP = {
     "py": 'os.environ["{}"]',
     "js": "process.env.{}", "jsx": "process.env.{}", "mjs": "process.env.{}", "cjs": "process.env.{}",
     "ts": "process.env.{}", "tsx": "process.env.{}",
-    "java": 'System.getenv("{}")', "kt": 'System.getenv("{}")',
+    "java": 'System.getenv("{}")', "kt": 'System.getenv("{}")', "kts": 'System.getenv("{}")',
+    "scala": 'sys.env("{}")', "groovy": 'System.getenv("{}")', "gradle": 'System.getenv("{}")',
+    "properties": "${{{}}}",
     "go": 'os.Getenv("{}")',
     "rb": 'ENV["{}"]',
     "php": "getenv('{}')",
@@ -22,11 +24,21 @@ ENV_LOOKUP = {
 }
 
 
+# These do not read .env files unless a library is added.
+NO_DOTENV = {"java", "kt", "kts", "scala", "groovy", "gradle", "properties"}
+
+
 def _env_name(finding: Finding) -> str:
     """emailPass or smtp.email-pass -> EMAIL_PASS. Falls back to the rule's name."""
-    name = finding.name.rsplit(".", 1)[-1] or finding.rule
+    name = finding.name or finding.rule
+    if path_is_code(finding.path):
+        name = name.rsplit(".", 1)[-1]  # self.password -> password
     name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
     return re.sub(r"\W", "_", name).upper()
+
+
+def path_is_code(path: str) -> bool:
+    return not path.lower().endswith((".properties", ".yml", ".yaml"))
 
 
 def _fix(finding: Finding, mode: str) -> str:
@@ -43,7 +55,12 @@ def _fix(finding: Finding, mode: str) -> str:
     if finding.rule == "card-number":
         return "remove the card number"
     name = _env_name(finding)
-    lookup = ENV_LOOKUP.get(path.rsplit(".", 1)[-1].lower())
+    extension = path.rsplit(".", 1)[-1].lower()
+    lookup = ENV_LOOKUP.get(extension)
+    if re.search(r"(?:^|/)application[\w.-]*\.ya?ml$", path):  # Spring
+        extension, lookup = "properties", ENV_LOOKUP["properties"]
+    if lookup and extension in NO_DOTENV:
+        return f"use {lookup.format(name)} and set {name} as an environment variable"
     if lookup:
         return f"use {lookup.format(name)} and put the value in .env"
     return f"take the value out of this file and put it in .env as {name}"

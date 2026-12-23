@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Iterator, List
 
-from . import __version__, allowlist, custom_rules, git_utils, installer
+from . import __version__, allowlist, custom_rules, git_utils, installer, local_secrets
 from .patterns import RULES
 from .report import build_report
 from .scanner import MESSAGE, Finding, scan_file, scan_filename, scan_lines
@@ -59,7 +59,12 @@ def _find(root: Path, mode: str, message_file: str, rules) -> List[Finding]:
 def scan(mode: str, message_file: str = "") -> int:
     root = git_utils.repo_root()
     allowed = allowlist.Allowlist.load(root)
-    rules = RULES + custom_rules.load(root)
+    # Local secrets come first, because they give the most useful explanation.
+    rules = local_secrets.load(root) + RULES + custom_rules.load(root)
+    if mode == "staged":
+        for path in local_secrets.unprotected(root):
+            print(f"secret-guard: NOTICE: {path} is not in .gitignore. Add it, so it cannot be "
+                  "committed by accident.", file=sys.stderr)
     findings = [f for f in _find(root, mode, message_file, rules) if not allowed.allows(f)]
     if findings:
         print(build_report(findings, mode), file=sys.stderr)

@@ -1,7 +1,3 @@
-
-
-
-
 """Checks file names and lines of text. Knows nothing about Git."""
 
 import hashlib
@@ -54,7 +50,7 @@ def scan_filename(path: str) -> Optional[Finding]:
 
 
 def _variables(path: str, line: str, quoted, unquoted):
-    matches = list(quoted.finditer(line))
+    matches = [match for pattern in quoted for match in pattern.finditer(line)]
     if path == MESSAGE:
         # In prose, "password: improved" is normal, so ask for a digit.
         matches += [m for m in unquoted.finditer(line) if _has_digit(m["secret"])]
@@ -63,6 +59,16 @@ def _variables(path: str, line: str, quoted, unquoted):
     for match in matches:
         if not patterns.HARMLESS_NAME.search(match["name"]) and patterns.is_real_value(match["secret"]):
             yield match
+
+
+def sure_variables(path: str, line: str):
+    quoted = [patterns.SURE_QUOTED, *patterns.SURE_ANYWHERE]
+    return _variables(path, line, quoted, patterns.SURE_UNQUOTED)
+
+
+def vague_variables(path: str, line: str):
+    matches = _variables(path, line, [patterns.VAGUE_QUOTED], patterns.VAGUE_UNQUOTED)
+    return (match for match in matches if _has_digit(match["secret"]))
 
 
 def _has_digit(text: str) -> bool:
@@ -77,13 +83,12 @@ def _candidates(path: str, line: str, rules: Sequence[patterns.Rule]):
             continue
         for match in rule.regex.finditer(line):
             if rule.check is None or rule.check(match[_group(match)]):
-                yield rule.id, rule.description, "", rule.warn, match
+                yield rule.id, rule.description, rule.name, rule.warn, match
 
-    for match in _variables(path, line, patterns.SURE_QUOTED, patterns.SURE_UNQUOTED):
+    for match in sure_variables(path, line):
         yield "secret-variable", "Sensitive variable with a hardcoded value", match["name"], False, match
-    for match in _variables(path, line, patterns.VAGUE_QUOTED, patterns.VAGUE_UNQUOTED):
-        if _has_digit(match["secret"]):
-            yield "possible-secret", "Variable that may hold a secret", match["name"], True, match
+    for match in vague_variables(path, line):
+        yield "possible-secret", "Variable that may hold a secret", match["name"], True, match
 
     if not generated:
         for match in entropy.find_random_strings(line):

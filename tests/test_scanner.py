@@ -134,3 +134,48 @@ def test_long_lines_are_fast():
     for line in ["a" * 200_000, "token" * 40_000, "4 " * 100_000, "a-" * 100_000, '"key": ' * 30_000]:
         rules(line, "a.yml")
     assert time.time() - start < 20
+
+
+@pytest.mark.parametrize(
+    "path, line",
+    [
+        ("App.java", f'private static final String API_KEY = "{V}";'),
+        ("App.java", f'config.setPassword("{V}");'),
+        ("App.java", f'builder.password("{V}")'),
+        ("App.java", f'client.setClientSecret("{V}");'),
+        ("App.java", f'String u = "jdbc:postgresql://db/x?user=a&password={V}";'),
+        ("application.properties", f"api.key={V}"),
+        ("application.properties", f"spring.datasource.password=${{DB_PASS:{V}}}"),
+        ("application.yml", f"    password: {V}"),
+        ("settings.xml", f"<password>{V}</password>"),
+        ("beans.xml", f'<property name="password" value="{V}"/>'),
+    ],
+)
+def test_java_secrets_block(path, line):
+    found = scan_lines(path, [(1, line)])
+    assert [(f.rule, f.warn) for f in found] == [("secret-variable", False)]
+
+
+def test_java_get_connection():
+    assert rules(f'DriverManager.getConnection("jdbc:mysql://h/db", "root", "{V}");') == ["db-password"]
+
+
+@pytest.mark.parametrize(
+    "path, line",
+    [
+        ("App.java", 'String key = System.getenv("API_KEY");'),
+        ("App.java", 'config.setPassword(System.getenv("DB_PASS"));'),
+        ("App.java", 'config.setPassword(password);'),
+        ("App.java", '@Value("${spring.mail.password}") private String mailPassword;'),
+        ("App.java", 'request.getToken("username1");'),
+        ("App.java", 'getConnection(url, "root", System.getenv("DB_PASS"));'),
+        ("App.java", 'url + "?user=a&password=" + password'),
+        ("application.properties", "spring.mail.password=${EMAIL_PASS}"),
+        ("application.properties", "spring.mail.password=${EMAIL_PASS:changeme}"),
+        ("application.properties", "token.url=${TOKEN_URL:https://example.com}"),
+        ("mvnw", 'case "${MVNW_PASSWORD:+has-password}" in'),
+        ("pom.xml", "<password>${env.DB_PASS}</password>"),
+    ],
+)
+def test_safe_java_is_ignored(path, line):
+    assert rules(line, path) == []

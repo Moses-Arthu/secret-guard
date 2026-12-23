@@ -198,3 +198,38 @@ def test_env_file_is_reported_once_as_a_whole(repo, capsys):
     message = capsys.readouterr().err
     assert message.count("Allow:   ") == 1
     assert "abcd" not in message
+
+
+def test_real_values_from_ignored_files_cannot_be_committed(repo, capsys):
+    (repo / ".gitignore").write_text(".env\napplication-local.yml\n")
+    (repo / ".env").write_text("DB_PASSWORD='" + "hunter22xyz'\nHOST=localhost99\nAPP_SECRET=postgres\n")
+    (repo / "application-local.yml").write_text("mail:\n  password: " + "winter33abc\n")
+    (repo / "Notes.java").write_text(
+        "// try hunter22" + "xyz\nfoo(\"winter33" + "abc\");\n// localhost99 postgres\n"
+    )
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    message = capsys.readouterr().err
+    assert "Line 1: Real value of DB_PASSWORD from your .env" in message
+    assert "Line 2: Real value of password from your application-local.yml" in message
+    assert "Line 3" not in message
+    assert "hunter22" not in message and "winter33" not in message
+    assert "NOTICE" not in message
+
+
+def test_notice_when_env_is_not_ignored(repo, capsys):
+    (repo / ".env").write_text("A=1\n")
+    (repo / ".env.example").write_text("A=\n")
+    assert main(["scan", "--staged"]) == 0
+    message = capsys.readouterr().err
+    assert ".env is not in .gitignore" in message and ".env.example" not in message
+
+
+def test_java_fix_advice(repo, capsys):
+    (repo / "App.java").write_text("String dbPassword = " + '"hunter22xyz";\n')
+    (repo / "application.properties").write_text("spring.mail.password=" + "hunter22xyz\n")
+    git("add", ".")
+    main(["scan", "--staged"])
+    message = capsys.readouterr().err
+    assert 'use System.getenv("DB_PASSWORD") and set DB_PASSWORD as' in message
+    assert "use ${SPRING_MAIL_PASSWORD} and set SPRING_MAIL_PASSWORD as" in message

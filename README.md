@@ -127,6 +127,34 @@ git safe-commit -m "your message"
 
 A plain `git commit` and your editor's Commit button are **not** checked by secret-guard on these computers. `safe-commit` checks files, but not the commit message.
 
+## Common questions
+
+**What if my project has no `.env` file?**
+
+You don't need one. secret-guard still checks every commit. If your project does use real passwords or keys, add `.env` to `.gitignore` first, then create it in the project's main folder:
+
+```
+echo ".env" >> .gitignore
+echo "API_KEY=your-real-key" > .env
+```
+
+**Do I need to download the secret-guard folder?**
+
+No. The `pip install` command above gets everything. You only need the folder if you want to change secret-guard itself.
+
+**What if my project doesn't use Git yet?**
+
+secret-guard needs a Git project. Run this in your project folder:
+
+```
+git init
+secret-guard install
+```
+
+**What if I don't have a shared hooks folder?**
+
+That is the normal case. `secret-guard install` is all you need, and you can use `git commit` or your editor's Commit button as usual.
+
 ## Commands
 
 | Command | What it does |
@@ -188,4 +216,3 @@ For every repo, edit `RULES` or `RISKY_FILES` in `secret_guard/patterns.py`.
 pip install -e ".[dev]"
 pytest
 ```
- 

@@ -16,6 +16,8 @@ class Rule:
     check: Optional[Callable[[str], bool]] = None
     # True warns without blocking the commit.
     warn: bool = False
+    # The variable this secret belongs to, when it is known in advance.
+    name: str = ""
 
 
 PLACEHOLDER = re.compile(
@@ -95,6 +97,14 @@ RULES = [
         check=is_real_value,
     ),
     Rule(
+        "db-password",
+        "Database password typed into getConnection()",
+        re.compile(
+            r"\bgetConnection\(\s*[^,()]{1,200},\s*[^,()]{1,100},\s*\"(?P<secret>[^\"\s]{6,})\"\s*\)"
+        ),
+        check=is_real_value,
+    ),
+    Rule(
         "azure-storage-key",
         "Azure storage key",
         # The excluded key is the public one built into Microsoft's local emulator.
@@ -123,8 +133,8 @@ RULES = [
 _SURE_NAME = (
     r"(?:[\w.-]{0,40}"
     r"(?:password|passwd|passphrase|pwd|secret|token|credential"
-    r"|(?:api|access|private|encryption|signing|master|app|auth|jwt|service|license)"
-    r"[_-]?key)"
+    r"|(?:api|access|private|encryption|signing)[._-]?key"
+    r"|(?:master|app|auth|jwt|service|license)[_-]?key)"
     r"s?(?:\d+|[_-][\w-]{0,40}|(?-i:[A-Z])\w{0,40})?"
     r"|(?:[\w.-]{0,40}[._-])?pass)"
 )
@@ -155,6 +165,26 @@ def _unquoted(name: str) -> "re.Pattern[str]":
 SURE_QUOTED, SURE_UNQUOTED = _quoted(_SURE_NAME), _unquoted(_SURE_NAME)
 VAGUE_QUOTED, VAGUE_UNQUOTED = _quoted(_VAGUE_NAME), _unquoted(_VAGUE_NAME)
 
+# Other ways a named secret is written, common in Java projects.
+_WORD = r"(?:password|passwd|passphrase|pwd|secret|token|(?:api|access|private|secret)[._-]?key)"
+SURE_ANYWHERE = [
+    re.compile(pattern)
+    for pattern in (
+        # config.setPassword("...") and builder.password("...")
+        r"(?i)\.(?:(?:set|with)(?=\w)|(?=" + _WORD + r"\())(?P<name>\w{0,30}?" + _WORD + r")"
+        r"\(\s*[\"'](?P<secret>[^\"'\s]{6,})[\"']\s*\)",
+        # jdbc:postgresql://host/db?user=app&password=...
+        r"(?i)[?&;](?P<name>password|passwd|pwd)=(?P<secret>[^&;\s\"'`<>]{6,})",
+        # a real value used as the default: ${DB_PASS:...}
+        r"(?i)\$\{(?P<name>[\w.-]{0,40}(?:" + _WORD + r"|[._-]pass)\d*):[-=]?(?![+?])(?P<secret>[^${}\s]{6,})\}",
+        # <password>...</password>
+        r"(?i)<(?P<name>" + _SURE_NAME + r")>\s*(?P<secret>[^<>\s]{6,})\s*</",
+        # <property name="password" value="..."/>
+        r"(?i)\b(?:name|key|id)\s*=\s*\"(?P<name>" + _SURE_NAME + r")\"\s+"
+        r"value\s*=\s*\"(?P<secret>[^\"\s]{6,})\"",
+    )
+]
+
 CONFIG_FILES = (
     ".env", ".env.*", "*.env", "*.ini", "*.cfg", "*.conf", "*.properties", "*.yml", "*.yaml",
     "*.tfvars", "*.sh", "dockerfile*",
@@ -163,7 +193,7 @@ CONFIG_FILES = (
 # Names that mention a secret without holding one: token_url, max_tokens, public_key
 HARMLESS_NAME = re.compile(
     r"(?i)(?:url|uri|path|file|name|length|len|type|field|header|expiry|expires|ttl"
-    r"|hint|label|pattern|regex|prefix|min|max|policy|limit|count|tokenizer"
+    r"|hint|label|pattern|regex|prefix|min|max|policy|limit|count|format|tokenizer"
     r"|(?:public|primary|foreign|sort|cache|partition)[_-]?key)$"
     r"|^(?:max|min|num|total)[_-]"
 )

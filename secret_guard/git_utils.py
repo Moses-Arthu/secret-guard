@@ -91,6 +91,17 @@ def staged_files(root: Path) -> Iterator[Tuple[str, Lines]]:
         yield name, added.get(name, [])
 
 
+def ignored_files(root: Path) -> List[str]:
+    """Files kept out of Git by .gitignore. Skips folders that are ignored as a whole."""
+    names = _names(git("ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z", cwd=root))
+    return [name for name in names if not name.endswith("/")]
+
+
+def untracked_files(root: Path) -> List[str]:
+    """New files that Git would pick up with `git add .`"""
+    return _names(git("ls-files", "-o", "--exclude-standard", "-z", cwd=root))
+
+
 def tracked_files(root: Path) -> Iterator[Tuple[str, Lines]]:
     """Yield every tracked file with all its lines. Binary files get no lines."""
     for name in _names(git("ls-files", "-z", cwd=root)):

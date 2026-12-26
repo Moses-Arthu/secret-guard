@@ -87,10 +87,11 @@ def test_ignores_ordinary_code(line):
     assert rules(line) == []
 
 
-def test_unquoted_values_only_count_in_config_files():
+def test_unquoted_values_block_in_config_files_and_warn_in_text_files():
     line = "DB_PASSWORD=" + "hunter22"
     assert rules(line, "settings.ini") == ["secret-variable"]
-    assert rules(line, "notes.md") == []
+    assert rules(line, "notes.md") == ["possible-password"]
+    assert rules(line, "app.py") == []
 
 
 @pytest.mark.parametrize("path", [".env", "app/.env.production", "certs/server.pem", "id_rsa"])
@@ -194,3 +195,86 @@ def test_java_get_connection():
 )
 def test_safe_java_is_ignored(path, line):
     assert rules(line, path) == []
+
+
+def warnings(line, path="app.py"):
+    return [(f.rule, f.warn) for f in scan_lines(path, [(1, line)])]
+
+
+POSSIBLE = [("possible-password", True)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "DB_PASSWORD = " + '"my dog is Rex 2024"',
+        "dbPassword: String = " + "'my dog is Rex 2024';",
+        '{"password": ' + '"blue Tiger 77"}',
+        "passphrase = " + '"it\'s Rex 2024"',
+        "SMTP_PASS=" + '"two words9"',
+    ],
+)
+def test_passwords_with_spaces_warn(line):
+    assert warnings(line) == POSSIBLE
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'password = "Enter your password"',
+        '"password": "Must be at least 8 characters"',
+        '"password": "Use 12 or more letters and numbers"',
+        'password = "The password expires in 30 days."',
+        'PASSWORD_ERROR = "Wrong answer 3 times"',
+        'password_hint = "my dog is Rex 2024"',
+        'password = "${FIRST} and 2"',
+        """sql = "password='" + value1 + "' AND id = 2" """,
+        'password = "correct horse battery staple"',  # no digit, so it reads like a sentence
+        'title = "my dog is Rex 2024"',
+        'password = ""; note = "room 2024 b"',
+    ],
+)
+def test_sentences_about_passwords_are_ignored(line):
+    assert warnings(line) == []
+
+
+@pytest.mark.parametrize("path", ["notes.txt", "docs/README.md"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "password=" + "hunter22", "DB_PASSWORD = " + "correcthorse", "- API_KEY=" + "hunter22xyz",
+        "Password: " + "Summer2024", "**Password:** " + "Summer2024", "> `password=" + "hunter22`",
+        "export DB_PASS=" + "hunter22",
+    ],
+)
+def test_unquoted_values_in_text_files_warn(path, line):
+    assert warnings(line, path) == POSSIBLE
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Password: required",
+        "Password: must have 8 characters",
+        "The password is stored in the vault.",
+        "Set password=value in the config file, then restart.",
+        "Use a strong password = fewer problems in 2024",
+        "## Password reset",
+        "Secret: optional",
+        "password=",
+        "password=<your-password>",
+        "API_KEY=your-real-key",
+        "DB_PASSWORD=${DB_PASSWORD}",
+        "token-bucket==0.3.0",
+        "MAX_TOKENS=128000",
+        "Token expiry: 30days",
+        "SECRET_KEY = f.read().strip()",
+        "password2 = forms.CharField(",
+        "password = PASSWORD",
+        "password=password,",
+        "password = settings.DB_PASSWORD",
+    ],
+)
+def test_ordinary_text_is_ignored(line):
+    assert warnings(line, "notes.md") == []
+    assert warnings(line, "requirements.txt") == []

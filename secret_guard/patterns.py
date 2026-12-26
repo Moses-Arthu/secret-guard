@@ -212,6 +212,56 @@ CONFIG_FILES = (
     "*.tfvars", "*.sh", "dockerfile*",
 )
 
+# --- Possible passwords. These only warn, because ordinary writing looks similar. ---
+
+# A quoted value with spaces and a digit. The name must end in a password word, so that
+# PASSWORD_ERROR = "Wrong answer 3 times" does not count.
+SPACED_PASSWORD = re.compile(
+    r"(?i)(?<![\w.-])(?P<name>(?:[\w.-]{0,40}(?:password|passwd|passphrase|pwd)"
+    r"|(?:[\w.-]{0,40}[._-])?pass)\d*)[\"']?\]?\s*(?::\s*\w+\s*)?(?::=|=>|=|:)\s*"
+    r"[bru]?(?P<quote>[\"'`])(?P<secret>(?:(?!(?P=quote)).){6,80})(?P=quote)"
+)
+# Words found in messages about passwords, such as "Must be at least 8 characters".
+_MESSAGE_WORDS = re.compile(
+    r"(?i)\b(?:must|should|please|enter|use|your|password|passphrase|characters?|chars|letters"
+    r"|digits|numbers|least|minimum|maximum|required|invalid|incorrect|wrong|expire[sd]?"
+    r"|minutes|hours|days)\b"
+)
+# "${FIRST} and 2", or a string joined from parts: "password='" + value + "'"
+_FILLED_IN_LATER = re.compile(r"\{[\w.]*\}|%[sd]|[\"'`]\s*\+|\+\s*[\"'`]")
+
+
+def is_spaced_password(value: str) -> bool:
+    return (
+        " " in value.strip()
+        and any(char.isdigit() for char in value)
+        and not value.rstrip().endswith((".", "?", ":"))
+        and not _MESSAGE_WORDS.search(value)
+        and not _FILLED_IN_LATER.search(value)
+    )
+
+
+# A whole line such as password=value in notes, including Markdown: - **Password:** value
+TEXT_FILES = ("*.txt", "*.md")
+TEXT_PASSWORD = re.compile(
+    r"(?i)^[\s>*`-]*(?:export\s+|set\s+)?(?P<name>" + _SURE_NAME + r")[*`]*\s*"
+    r"(?P<sign>[=:])(?!=)[*`]*\s*(?P<secret>[^\s\"'`]{6,})[*`]*\s*$"
+)
+
+
+# Code examples: get_password(...), settings.DB_PASSWORD
+_CODE = re.compile(r"[A-Za-z_][\w.]*\(.*|[A-Za-z_]+(?:\.[A-Za-z_]+)+,?")
+
+
+def is_text_password(name: str, sign: str, value: str) -> bool:
+    if not is_real_value(value) or _CODE.fullmatch(value):
+        return False
+    if value.rstrip(",;").lower() == name.lower():  # password = PASSWORD
+        return False
+    # "Password: required" is ordinary writing, so after a colon ask for a digit.
+    return sign == "=" or any(char.isdigit() for char in value)
+
+
 # Names that mention a secret without holding one: token_url, max_tokens, public_key
 HARMLESS_NAME = re.compile(
     r"(?i)(?:url|uri|path|file|name|length|len|type|field|header|expiry|expires|ttl"

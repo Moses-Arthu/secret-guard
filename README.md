@@ -105,6 +105,7 @@ secret-guard reads your ignored settings files (`.env`, `application-local.yml` 
 |---|---|
 | Blocks | Known key formats, sensitive variables with a real value (`API_KEY`, `EMAIL_PASS`, `ENCRYPTION_KEY`...), files such as `.env`, card numbers |
 | Warns | Random-looking strings, and vague names (`MY_KEY`, `REDIS_AUTH`, `USER_PIN`) whose value contains a digit |
+| Warns | Quoted passwords that contain spaces and a digit, and `password=value` lines in `.txt` and `.md` files |
 
 The commit message is checked too.
 
@@ -210,6 +211,7 @@ For every repo, edit `RULES` or `RISKY_FILES` in `secret_guard/patterns.py`.
 - Git does not run this hook for merges that complete automatically.
 - `scan --history` does not look at changes made only while resolving a merge.
 - It does not read binary files, which includes UTF-16 text. It recognises them by their content, so a `.gitattributes` line such as `*.py -diff` cannot hide a file from the scan.
+- A password made only of ordinary words, such as four words with no digit, is not noticed when it contains spaces, because it reads like a sentence.
 - No scanner finds everything. If a real secret was pushed, replace it; deleting it is not enough.
 
 ## Tests

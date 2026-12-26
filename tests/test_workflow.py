@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from secret_guard import __version__
+
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "secret-scan.yml"
 
 
@@ -20,3 +22,9 @@ WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "secret-scan
 def test_workflow_checks_everything(line):
     lines = [text.strip() for text in WORKFLOW.read_text(encoding="utf-8").splitlines()]
     assert line in lines
+
+
+def test_versions_match():
+    """pip only updates people when pyproject.toml changes, and --version prints the other one."""
+    project = (WORKFLOW.parents[2] / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'version = "{__version__}"' in project

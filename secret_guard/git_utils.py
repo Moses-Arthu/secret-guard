@@ -125,6 +125,15 @@ def untracked_files(root: Path) -> List[str]:
     return _names(git("ls-files", "-o", "--exclude-standard", "-z", cwd=root))
 
 
+def uncommitted(root: Path, path: str, staged_counts: bool) -> bool:
+    """True if the file on disk differs from the last commit, is new, or is ignored by Git.
+
+    With staged_counts=False, changes that are already staged are not reported.
+    """
+    status = git("status", "--porcelain", "--ignored", "--", path, cwd=root)
+    return bool(status) and (staged_counts or status[1:2] != b" ")
+
+
 def tracked_files(root: Path) -> Iterator[Tuple[str, Lines]]:
     """Yield every tracked file with all its lines. Binary files get no lines."""
     for name in _names(git("ls-files", "-z", cwd=root)):

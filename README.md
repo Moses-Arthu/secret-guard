@@ -177,6 +177,8 @@ rule: random-string | reason: too noisy in this repo
 
 Only allow things that are not real secrets.
 
+Allowed findings are never hidden silently. Each scan says how many were allowed, and warns you if `.secretguardignore` has changes that are not committed yet.
+
 ## Updating
 
 ```

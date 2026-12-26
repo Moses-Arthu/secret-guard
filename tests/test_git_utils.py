@@ -274,3 +274,54 @@ def test_a_stray_nul_byte_does_not_hide_a_text_file(repo):
     (repo / "a.py").write_text("# padding\n" * 1000 + "\0\n" + SECRET_LINE)
     git("add", ".")
     assert main(["scan", "--staged"]) == 1
+
+
+ALLOW_CONFIG = "path: config.py | reason: fake\n"
+
+
+def test_allowed_findings_are_counted(repo, capsys):
+    (repo / "config.py").write_text(SECRET_LINE + "API_KEY = " + '"winter33abc"\n')
+    (repo / ".secretguardignore").write_text(ALLOW_CONFIG)
+    git("add", ".")
+    git("commit", "-m", "x")
+    for mode in ("--all", "--history"):
+        assert main(["scan", mode]) == 0
+        message = capsys.readouterr().err
+        assert "2 findings were allowed by .secretguardignore" in message
+        assert "no other secrets found" in message
+        assert "uncommitted" not in message
+
+
+def test_no_count_when_nothing_was_allowed(repo, capsys):
+    (repo / "config.py").write_text(SECRET_LINE)
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    assert "allowed by" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("state", ["new", "changed", "ignored by Git"])
+def test_notice_when_the_allowlist_is_not_committed(repo, capsys, state):
+    allowlist = repo / ".secretguardignore"
+    if state == "changed":
+        allowlist.write_text("# nothing allowed\n")
+        git("add", ".")
+        git("commit", "-m", "x")
+    elif state == "ignored by Git":
+        (repo / ".gitignore").write_text(".secretguardignore\n")
+    (repo / "config.py").write_text(SECRET_LINE)
+    git("add", "config.py")
+    allowlist.write_text(ALLOW_CONFIG)
+    for mode in ("--staged", "--all"):
+        assert main(["scan", mode]) == 0
+        message = capsys.readouterr().err
+        assert "1 finding was allowed by .secretguardignore" in message
+        assert "NOTICE: .secretguardignore has uncommitted changes" in message
+
+
+def test_one_notice_is_enough_when_the_allowlist_is_in_the_commit(repo, capsys):
+    (repo / ".secretguardignore").write_text(ALLOW_CONFIG)
+    git("add", ".")
+    main(["scan", "--staged"])
+    message = capsys.readouterr().err
+    assert "this commit changes .secretguardignore" in message
+    assert "uncommitted" not in message

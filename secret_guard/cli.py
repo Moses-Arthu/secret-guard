@@ -65,11 +65,22 @@ def scan(mode: str, message_file: str = "") -> int:
         for path in local_secrets.unprotected(root):
             print(f"secret-guard: NOTICE: {path} is not in .gitignore. Add it, so it cannot be "
                   "committed by accident.", file=sys.stderr)
-    findings = [f for f in _find(root, mode, message_file, rules) if not allowed.allows(f)]
+    found = _find(root, mode, message_file, rules)
+    findings = [finding for finding in found if not allowed.allows(finding)]
+    hidden = len(found) - len(findings)
+    if hidden:
+        print(f"secret-guard: NOTICE: {hidden} finding{' was' if hidden == 1 else 's were'} allowed "
+              f"by {allowlist.FILENAME}.", file=sys.stderr)
+    # In a commit, staged changes to this file already get their own notice.
+    if mode != "message" and git_utils.uncommitted(
+        root, allowlist.FILENAME, staged_counts=mode != "staged"
+    ):
+        print(f"secret-guard: NOTICE: {allowlist.FILENAME} has uncommitted changes, so other people "
+              "cannot see everything it allows here.", file=sys.stderr)
     if findings:
         print(build_report(findings, mode), file=sys.stderr)
     elif mode != "message":  # the file check has already said so
-        print("secret-guard: no secrets found.", file=sys.stderr)
+        print(f"secret-guard: no {'other ' if hidden else ''}secrets found.", file=sys.stderr)
     return 1 if any(not finding.warn for finding in findings) else 0
 
 

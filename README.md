@@ -206,7 +206,7 @@ For every repo, edit `RULES` or `RISKY_FILES` in `secret_guard/patterns.py`.
 
 ## Limits
 
-- `git commit --no-verify` skips the check. The workflow in `.github/workflows/` runs it again on GitHub, but only after the push.
+- `git commit --no-verify` skips the check. The workflow in `.github/workflows/` runs it again on GitHub and searches every commit, but only after the push.
 - Git does not run this hook for merges that complete automatically.
 - `scan --history` does not look at changes made only while resolving a merge.
 - It does not read binary files, which includes UTF-16 text. It recognises them by their content, so a `.gitattributes` line such as `*.py -diff` cannot hide a file from the scan.

@@ -1,6 +1,8 @@
 """Runs real commits in a temporary repo."""
 
+import random
 import subprocess
+import zipfile
 
 import pytest
 
@@ -233,3 +235,42 @@ def test_java_fix_advice(repo, capsys):
     message = capsys.readouterr().err
     assert 'use System.getenv("DB_PASSWORD") and set DB_PASSWORD as' in message
     assert "use ${SPRING_MAIL_PASSWORD} and set SPRING_MAIL_PASSWORD as" in message
+
+
+@pytest.mark.parametrize("attribute", ["-diff", "binary"])
+def test_gitattributes_cannot_hide_changes(repo, capsys, attribute):
+    (repo / ".gitattributes").write_text(f"*.py {attribute}\n")
+    (repo / "a.py").write_text("x = 1\n" + SECRET_LINE)
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    assert "Line 2" in capsys.readouterr().err
+
+    git("commit", "-m", "x")
+    git("rm", "a.py")
+    git("commit", "-m", "remove")
+    assert main(["scan", "--history"]) == 1
+    assert "FILE: a.py" in capsys.readouterr().err
+
+
+def test_binary_files_can_be_committed(repo):
+    main(["install"])
+    noise = random.Random(1).randbytes(200_000)
+    # Text inside a binary file, as in a database or compiled class.
+    inside = b"\0" + SECRET_LINE.encode() + b"\0"
+    (repo / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + noise + inside)
+    with zipfile.ZipFile(repo / "app.jar", "w", zipfile.ZIP_DEFLATED) as jar:
+        jar.writestr("noise.bin", noise)
+    git("add", ".")
+    result = git("commit", "-m", "add binary files")
+    assert result.returncode == 0, result.stderr
+    assert "WARNING" not in result.stderr
+
+    (repo / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + noise[::-1])
+    assert git("commit", "-am", "change a binary file").returncode == 0
+    assert main(["scan", "--history"]) == 0
+
+
+def test_a_stray_nul_byte_does_not_hide_a_text_file(repo):
+    (repo / "a.py").write_text("# padding\n" * 1000 + "\0\n" + SECRET_LINE)
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1

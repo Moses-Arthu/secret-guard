@@ -7,6 +7,8 @@ from typing import Dict, Iterable, Iterator, List, Tuple
 
 Lines = List[Tuple[int, str]]
 
+BINARY_CHECK_SIZE = 8192
+
 
 class GitError(Exception):
     pass
@@ -45,17 +47,35 @@ def _header_path(raw: bytes) -> str:
     return raw[2:].decode("utf-8", "replace")  # drop "b/"
 
 
-def iter_diff(diff: Iterable[bytes]) -> Iterator[Tuple[str, str, int, str]]:
-    """Yield (commit, path, line number, text) for each added line.
+def is_binary(start: bytes) -> bool:
+    """Decide from the content, as Git does by default. Never trust .gitattributes for this."""
+    return b"\0" in start[:BINARY_CHECK_SIZE]
+
+
+def _blob_is_binary(root: Path, blob: str) -> bool:
+    with subprocess.Popen(
+        ["git", "cat-file", "blob", blob], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as process:
+        start = process.stdout.read(BINARY_CHECK_SIZE)
+        process.kill()  # the start is enough, and the file may be huge
+    return is_binary(start)
+
+
+def iter_diff(diff: Iterable[bytes], root: Path) -> Iterator[Tuple[str, str, int, str]]:
+    """Yield (commit, path, line number, text) for each added line, skipping binary files.
 
     The commit is only set for `git log` output that marks commits with a NUL byte.
     """
     commit, path, number, old_left, new_left = "", "", 0, 0, 0
+    blob, binary = "", None  # None means not checked yet
     for raw in diff:
         raw = raw.rstrip(b"\n")
         if old_left > 0 or new_left > 0:  # inside a hunk
             if raw.startswith(b"+"):
-                yield commit, path, number, raw[1:].decode("utf-8", "replace")
+                if binary is None and b"\0" in raw:
+                    binary = _blob_is_binary(root, blob)
+                if not binary:
+                    yield commit, path, number, raw[1:].decode("utf-8", "replace")
                 number, new_left = number + 1, new_left - 1
             elif raw.startswith(b"-"):
                 old_left -= 1
@@ -63,6 +83,8 @@ def iter_diff(diff: Iterable[bytes]) -> Iterator[Tuple[str, str, int, str]]:
                 number, old_left, new_left = number + 1, old_left - 1, new_left - 1
         elif raw.startswith(b"\0"):
             commit = raw[1:].decode("ascii")
+        elif raw.startswith(b"index "):
+            blob, binary = raw.split()[1].partition(b"..")[2].decode("ascii"), None
         elif raw.startswith(b"+++ "):
             path = _header_path(raw[4:])
         else:
@@ -75,7 +97,8 @@ def iter_diff(diff: Iterable[bytes]) -> Iterator[Tuple[str, str, int, str]]:
 
 DIFF_OPTIONS = (
     "-U0", "--no-renames", "--diff-filter=ACMT", "--no-color", "--no-ext-diff", "--no-textconv",
-    "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
+    # Without --text, a .gitattributes line such as "*.py -diff" would hide changes from the scan.
+    "--text", "--full-index", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
 )
 
 
@@ -85,7 +108,7 @@ def staged_files(root: Path) -> Iterator[Tuple[str, Lines]]:
         git("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMT", cwd=root)
     )
     added: Dict[str, Lines] = {}
-    for _, path, number, text in iter_diff(git("diff", "--cached", *DIFF_OPTIONS, cwd=root).split(b"\n")):
+    for _, path, number, text in iter_diff(git("diff", "--cached", *DIFF_OPTIONS, cwd=root).split(b"\n"), root):
         added.setdefault(path, []).append((number, text))
     for name in names:
         yield name, added.get(name, [])
@@ -109,7 +132,7 @@ def tracked_files(root: Path) -> Iterator[Tuple[str, Lines]]:
         if file.is_symlink() or not file.is_file():
             continue
         data = file.read_bytes()
-        text = "" if b"\0" in data[:8192] else data.decode("utf-8", "replace")
+        text = "" if is_binary(data) else data.decode("utf-8", "replace")
         yield name, list(enumerate(text.split("\n"), 1))
 
 
@@ -143,6 +166,6 @@ def history_lines(root: Path) -> Iterator[Tuple[str, str, int, str]]:
     command = ["git", *_LOG, "--format=%x00%h, %ad", "-p", *DIFF_OPTIONS]
     # Read as a stream, because a full history can be larger than memory.
     with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE) as process:
-        yield from iter_diff(process.stdout)
+        yield from iter_diff(process.stdout, root)
     if process.returncode:
         raise GitError("git log failed")

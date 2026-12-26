@@ -120,6 +120,28 @@ RULES = [
     Rule("pypi-token", "PyPI token", re.compile(r"\bpypi-[\w-]{50,}")),
     Rule("docker-token", "Docker token", re.compile(r"\bdckr_[po]at_[\w-]{20,}")),
     Rule(
+        "flutterwave-key",
+        "Flutterwave secret key",
+        # developer.flutterwave.com/docs/authentication: FLWSECK_TEST-<32 characters>-X,
+        # and only test keys have _TEST. Public keys (FLWPUBK) are safe to share.
+        re.compile(r"\bFLWSECK(?:_TEST)?-[A-Za-z0-9]{32}-"),
+        check=lambda value: "X" * 32 not in value.upper(),
+    ),
+    Rule(
+        "sendgrid-key",
+        "SendGrid API key",
+        # Twilio's API reference: SG.<id>.<secret>, always 69 characters long.
+        re.compile(r"\bSG\.[\w-]{1,64}\.[\w-]{1,64}(?![\w-])"),
+        check=lambda value: len(value) == 69,
+    ),
+    Rule(
+        "telegram-token",
+        "Telegram bot token",
+        # core.telegram.org/bots/api gives examples, not a length: 6 to 10 digits, a colon,
+        # then 34 characters. Tokens in use have 35, so both are accepted.
+        re.compile(r"(?:(?<![\w-])|(?<=/bot))\d{6,12}:[\w-]{34,35}(?![\w-])"),
+    ),
+    Rule(
         "card-number",
         "Payment card number",
         re.compile(r"(?<![\w.-])[2-6](?:[ -]?\d){12,18}(?![\w-]|\.\d)"),

@@ -38,6 +38,11 @@ def rules(line, path="app.py"):
         ("npm" + "_" + "aB3d" * 9, "npm-token"),
         ("pypi" + "-" + "AgEIcHlwaS5v" * 6, "pypi-token"),
         ("dckr" + "_pat_" + "aB3" * 9, "docker-token"),
+        ("FLWSECK" + "-" + "a1b2" * 8 + "-X", "flutterwave-key"),
+        ("FLWSECK" + "_TEST-" + "a1b2" * 8 + "-X", "flutterwave-key"),
+        ("SG" + "." + "aB3-_x" * 3 + "aB3d." + "aB3-_x" * 7 + "Z.", "sendgrid-key"),
+        ("BOT_TOKEN = '110201543" + ":AAHdq" + "TcvCH1vGWJxfSeof" + "SAs0K5PALDsaw'", "telegram-token"),
+        ("api.telegram.org/bot4839574812" + ":AAF-" + "a1B2_" * 6 + "x/getMe", "telegram-token"),
         ("card 4539 1488 " + "0343 6467.", "card-number"),
         ('x = "' + "q7Rz2LmX9vKp" + "4TnB8wYc3HdF" + '"', "random-string"),
     ],
@@ -61,6 +66,14 @@ def test_finds_secrets_once(line, rule):
         "card 4242 4242 4242 4242",
         "card 4539 1488 " + "0343 6468",
         "ts = 1766478840000",
+        "FLWSECK_TEST-" + "X" * 32 + "-X",
+        "FLWPUBK_TEST-" + "a1b2" * 8 + "-X",
+        "SG.xxxxxxxx.yyyyyyyy",
+        "SG." + "a1B2" * 3 + "." + "a1B2" * 5,
+        "import SG.component.name",
+        "clm12345:Agency" + "IdentificationCodeContentType",
+        "12345678:" + "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12",
+        "10:30:45 started, 123456:done",
         'key = "username"',
         'sort_key = "created_at"',
         'tokenizer = "bert-base-uncased"',
@@ -95,6 +108,8 @@ def test_secret_is_never_shown_in_full():
     finding = scan_lines("a.py", [(1, AWS)])[0]
     assert finding.preview == "AKIA****"
     assert AWS not in repr(finding)
+    flutterwave = scan_lines("a.py", [(1, "FLWSECK" + "-" + "a1b2" * 8 + "-X")])[0]
+    assert flutterwave.preview == "FLWS****"
 
 
 @pytest.mark.parametrize(

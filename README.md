@@ -8,7 +8,7 @@ It works with projects in any language, including Java, Python and JavaScript. I
 
 **What it catches**
 
-- API keys and tokens, including AWS, GitHub, Google, Stripe, Slack, Azure, npm and Docker
+- API keys and tokens, including AWS, GitHub, Google, Stripe, Flutterwave, SendGrid, Telegram, Slack, Azure, npm and Docker
 - Hardcoded values in variables such as `API_KEY`, `EMAIL_PASS`, `DB_PASSWORD` and `ENCRYPTION_KEY`
 - Secrets in Java and Spring files, such as `application.properties`, `application.yml` and `setPassword("...")`
 - Real values from your ignored files, such as `.env`, copied into any other file

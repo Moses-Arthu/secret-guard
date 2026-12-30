@@ -387,3 +387,27 @@ def test_safe_commit_allows_changed_binary_files(repo):
     git("commit", "-m", "x")
     (repo / "photo.png").write_bytes(start + b"\0two\n" + SECRET_LINE.encode())
     assert main(["commit", "-am", "new photo"]) == 0
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-8-sig"])
+def test_files_written_by_windows_powershell_are_read(repo, capsys, encoding):
+    text = "DB_PASSWORD=" + "hunter22xyz\nx=1\n"
+    data = text.encode(encoding)
+    if encoding == "utf-16-be":
+        data = b"\xfe\xff" + data
+    (repo / "settings.ini").write_bytes(data)
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    assert "Line 1: Sensitive variable" in capsys.readouterr().err
+    assert main(["scan", "--all"]) == 1
+    git("commit", "-m", "x")
+    assert main(["scan", "--history"]) == 1
+
+
+def test_real_values_are_read_from_a_powershell_env_file(repo, capsys):
+    (repo / ".gitignore").write_text(".env\n")
+    (repo / ".env").write_bytes(("DB_PASSWORD=" + "hunter22xyz\n").encode("utf-16"))
+    (repo / "a.txt").write_text("call it hunter22" + "xyz\n")
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    assert "Real value of DB_PASSWORD" in capsys.readouterr().err

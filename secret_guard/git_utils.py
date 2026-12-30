@@ -49,7 +49,20 @@ def _header_path(raw: bytes) -> str:
 
 def is_binary(start: bytes) -> bool:
     """Decide from the content, as Git does by default. Never trust .gitattributes for this."""
-    return b"\0" in start[:BINARY_CHECK_SIZE]
+    # UTF-16 text is full of zero bytes, but announces itself with one of these marks.
+    return b"\0" in start[:BINARY_CHECK_SIZE] and not start.startswith((b"\xff\xfe", b"\xfe\xff"))
+
+
+def decode(data: bytes) -> str:
+    """Read text as UTF-8, or as UTF-16, which older Windows PowerShell writes.
+
+    Dropping the zero bytes turns UTF-16 into plain letters. It also works on a single
+    line taken from the middle of a file, where a real UTF-16 decoder would fail.
+    """
+    for mark in (b"\xff\xfe", b"\xfe\xff", b"\xef\xbb\xbf"):
+        if data.startswith(mark):
+            data = data[len(mark):]
+    return data.replace(b"\0", b"").decode("utf-8", "replace")
 
 
 def _blob_is_binary(root: Path, blob: str, path: str) -> bool:
@@ -78,7 +91,7 @@ def iter_diff(diff: Iterable[bytes], root: Path) -> Iterator[Tuple[str, str, int
                 if binary is None and b"\0" in raw:
                     binary = _blob_is_binary(root, blob, path)
                 if not binary:
-                    yield commit, path, number, raw[1:].decode("utf-8", "replace")
+                    yield commit, path, number, decode(raw[1:])
                 number, new_left = number + 1, new_left - 1
             elif raw.startswith(b"-"):
                 old_left -= 1
@@ -147,7 +160,7 @@ def tracked_files(root: Path) -> Iterator[Tuple[str, Lines]]:
         if file.is_symlink() or not file.is_file():
             continue
         data = file.read_bytes()
-        text = "" if is_binary(data) else data.decode("utf-8", "replace")
+        text = "" if is_binary(data) else decode(data)
         yield name, list(enumerate(text.split("\n"), 1))
 
 

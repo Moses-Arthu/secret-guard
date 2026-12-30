@@ -52,12 +52,15 @@ def is_binary(start: bytes) -> bool:
     return b"\0" in start[:BINARY_CHECK_SIZE]
 
 
-def _blob_is_binary(root: Path, blob: str) -> bool:
+def _blob_is_binary(root: Path, blob: str, path: str) -> bool:
     with subprocess.Popen(
         ["git", "cat-file", "blob", blob], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
     ) as process:
         start = process.stdout.read(BINARY_CHECK_SIZE)
         process.kill()  # the start is enough, and the file may be huge
+    if not start and (root / path).is_file():  # not staged yet, so Git has no copy
+        with open(root / path, "rb") as file:
+            start = file.read(BINARY_CHECK_SIZE)
     return is_binary(start)
 
 
@@ -73,7 +76,7 @@ def iter_diff(diff: Iterable[bytes], root: Path) -> Iterator[Tuple[str, str, int
         if old_left > 0 or new_left > 0:  # inside a hunk
             if raw.startswith(b"+"):
                 if binary is None and b"\0" in raw:
-                    binary = _blob_is_binary(root, blob)
+                    binary = _blob_is_binary(root, blob, path)
                 if not binary:
                     yield commit, path, number, raw[1:].decode("utf-8", "replace")
                 number, new_left = number + 1, new_left - 1
@@ -102,13 +105,16 @@ DIFF_OPTIONS = (
 )
 
 
-def staged_files(root: Path) -> Iterator[Tuple[str, Lines]]:
-    """Yield each staged file with its added lines, as staged rather than as on disk."""
-    names = _names(
-        git("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMT", cwd=root)
-    )
+def changed_files(root: Path, staged: bool = True) -> Iterator[Tuple[str, Lines]]:
+    """Yield each changed file with its added lines.
+
+    With staged=True, these are the staged changes, as staged rather than as on disk.
+    With staged=False, these are the changes to tracked files that are not staged yet.
+    """
+    diff = ("diff", "--cached") if staged else ("diff",)
+    names = _names(git(*diff, "--name-only", "-z", "--no-renames", "--diff-filter=ACMT", cwd=root))
     added: Dict[str, Lines] = {}
-    for _, path, number, text in iter_diff(git("diff", "--cached", *DIFF_OPTIONS, cwd=root).split(b"\n"), root):
+    for _, path, number, text in iter_diff(git(*diff, *DIFF_OPTIONS, cwd=root).split(b"\n"), root):
         added.setdefault(path, []).append((number, text))
     for name in names:
         yield name, added.get(name, [])

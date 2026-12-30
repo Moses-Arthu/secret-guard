@@ -116,7 +116,7 @@ Some company laptops point Git at a shared hooks folder. `secret-guard install` 
 Until then, this adds a command that checks first and then commits. The company hooks still run:
 
 ```
-git config --global alias.safe-commit '!secret-guard scan --staged && git commit'
+git config --global alias.safe-commit '!secret-guard commit'
 ```
 
 Use it in place of `git commit`:
@@ -125,6 +125,8 @@ Use it in place of `git commit`:
 git add .
 git safe-commit -m "your message"
 ```
+
+This also works with `git safe-commit -am "your message"`. If you set up `safe-commit` before version 0.4.1, run the setup line again: the old one did not check files added by `-a`.
 
 A plain `git commit` and your editor's Commit button are **not** checked by secret-guard on these computers. `safe-commit` checks files, but not the commit message.
 
@@ -162,6 +164,7 @@ That is the normal case. `secret-guard install` is all you need, and you can use
 |---|---|
 | `secret-guard install` | Check every commit in this repo |
 | `secret-guard uninstall` | Stop checking |
+| `secret-guard commit -m "message"` | Check, then run `git commit` (what `git safe-commit` uses) |
 | `secret-guard scan --staged` | Check what you are about to commit |
 | `secret-guard scan --all` | Check every tracked file |
 | `secret-guard scan --history` | Search every old commit |

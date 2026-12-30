@@ -325,3 +325,65 @@ def test_one_notice_is_enough_when_the_allowlist_is_in_the_commit(repo, capsys):
     message = capsys.readouterr().err
     assert "this commit changes .secretguardignore" in message
     assert "uncommitted" not in message
+
+
+@pytest.fixture
+def changed(repo):
+    """A repo where a tracked file has a secret that is not staged."""
+    (repo / "a.py").write_text("x = 1\n")
+    (repo / "b.py").write_text("y = 1\n")
+    git("add", ".")
+    git("commit", "-m", "start")
+    (repo / "a.py").write_text(SECRET_LINE)
+    return repo
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["-am", "x"], ["-a", "-m", "x"], ["--all", "-m", "x"], ["-m", "x", "a.py"],
+        ["-m", "x", "--", "a.py"], ["-qam", "x"], ["-m", "x", "--only", "a.py"],
+    ],
+)
+def test_safe_commit_checks_files_git_adds_by_itself(changed, capsys, arguments):
+    assert main(["commit", *arguments]) == 1
+    assert "FILE: a.py" in capsys.readouterr().err
+    assert commit_count() == 1
+
+
+def test_safe_commit_ignores_secrets_that_are_not_being_committed(changed):
+    (changed / "b.py").write_text("y = 2\n")
+    git("add", "b.py")
+    assert main(["commit", "-m", "only b"]) == 0
+    assert commit_count() == 2
+
+
+def test_safe_commit_checks_staged_files(changed):
+    git("add", ".")
+    assert main(["commit", "-m", "x"]) == 1
+    assert commit_count() == 1
+
+
+def test_safe_commit_passes_on_git_failures(repo):
+    assert main(["commit", "-m", "nothing to commit"]) != 0
+
+
+def test_safe_commit_still_runs_company_hooks(changed, tmp_path_factory):
+    hooks = tmp_path_factory.mktemp("company-hooks")
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\necho ran > company-hook-ran\n")
+    hook.chmod(0o755)
+    git("config", "core.hooksPath", str(hooks))
+    git("checkout", "a.py")
+    (changed / "b.py").write_text("y = 2\n")
+    assert main(["commit", "-am", "clean"]) == 0
+    assert (changed / "company-hook-ran").exists()
+
+
+def test_safe_commit_allows_changed_binary_files(repo):
+    start = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+    (repo / "photo.png").write_bytes(start + b"\0one")
+    git("add", ".")
+    git("commit", "-m", "x")
+    (repo / "photo.png").write_bytes(start + b"\0two\n" + SECRET_LINE.encode())
+    assert main(["commit", "-am", "new photo"]) == 0

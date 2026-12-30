@@ -212,6 +212,30 @@ CONFIG_FILES = (
     "*.tfvars", "*.sh", "dockerfile*",
 )
 
+# --- Short passwords, 3 to 5 characters. Only for names that end in a password word. ---
+
+_PASSWORD_NAME = (
+    r"(?P<name>(?:[\w.-]{0,40}(?:password|passwd|passphrase|pwd)"
+    r"|(?:[\w.-]{0,40}[._-])?pass)\d*)"
+)
+_SHORT = r"(?P<secret>[^\s\"'`<>#/.(){}$][^\s\"'`<>#/(){}$]{2,4})"
+SHORT_ANYWHERE = [
+    re.compile(pattern)
+    for pattern in (
+        r"(?i)(?<![\w.-])" + _PASSWORD_NAME + r"[\"']?\]?\s*(?::\s*\w+\s*)?(?::=|=>|=|:)\s*"
+        r"[bru]?(?P<quote>[\"'`])" + _SHORT + r"(?P=quote)",
+        r"(?i)\.(?:set|with)" + _PASSWORD_NAME + r"\(\s*\"" + _SHORT + r"\"\s*\)",
+        r"(?i)<" + _PASSWORD_NAME + r">" + _SHORT + r"</",
+    )
+]
+SHORT_UNQUOTED = re.compile(
+    r"(?i)^\s*(?:export\s+|env\s+|arg\s+|-\s+)?" + _PASSWORD_NAME + r"\s*[=:]\s*" + _SHORT
+    + r"\s*(?:#.*)?$"
+)
+NOT_A_PASSWORD = re.compile(r"(?i)true|false|none|null|nil|text|x+|\*+|[\^~]?\d+(?:\.[\dx]+)+")
+# Usually an example, so these only warn.
+SAMPLE_WORD = re.compile(r"(?i)test\d*|foo|bar|baz|abc|pass\d*|pwd\d*")
+
 # --- Possible passwords. These only warn, because ordinary writing looks similar. ---
 
 # A quoted value with spaces and a digit. The name must end in a password word, so that

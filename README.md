@@ -104,6 +104,8 @@ secret-guard reads your ignored settings files (`.env`, `application-local.yml` 
 | Result | When |
 |---|---|
 | Blocks | Known key formats, sensitive variables with a real value (`API_KEY`, `EMAIL_PASS`, `ENCRYPTION_KEY`...), files such as `.env`, card numbers |
+| Blocks | Short passwords of 3 to 5 characters, when the name clearly says it is a password |
+| Warns | Sample words used as a password, such as `test` |
 | Warns | Random-looking strings, and vague names (`MY_KEY`, `REDIS_AUTH`, `USER_PIN`) whose value contains a digit |
 | Warns | Quoted passwords that contain spaces and a digit, and `password=value` lines in `.txt` and `.md` files |
 

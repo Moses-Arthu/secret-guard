@@ -278,3 +278,47 @@ def test_unquoted_values_in_text_files_warn(path, line):
 def test_ordinary_text_is_ignored(line):
     assert warnings(line, "notes.md") == []
     assert warnings(line, "requirements.txt") == []
+
+
+SHORT = "mo" + "ses"
+
+
+@pytest.mark.parametrize(
+    "path, line",
+    [
+        ("App.java", f'String password = "{SHORT}";'),
+        ("a.py", f"DB_PASSWORD = '{SHORT}'"),
+        ("a.json", f'"smtp_pass": "{SHORT}"'),
+        ("App.java", f'config.setPassword("{SHORT}");'),
+        ("settings.xml", f"<password>{SHORT}</password>"),
+        ("application.properties", f"spring.datasource.password={SHORT}"),
+        ("application.yml", "  password: ro" + "ot"),
+    ],
+)
+def test_short_passwords_block(path, line):
+    assert warnings(line, path) == [("secret-variable", False)]
+
+
+@pytest.mark.parametrize("value", ["te" + "st", "fo" + "o", "pa" + "ss"])
+def test_short_sample_words_only_warn(value):
+    assert warnings(f'password = "{value}"') == POSSIBLE
+
+
+@pytest.mark.parametrize(
+    "path, line",
+    [
+        ("docker-compose.yml", "- MYSQL_ALLOW_EMPTY_PASSWORD=true"),
+        ("a.py", 'password = "none"'),
+        ("a.py", 'password = "xxx"'),
+        ("a.py", 'password = ""'),
+        ("package.json", '"pbkdf2-password": "1.2.1"'),
+        ("package.json", '"pbkdf2-password": "^1.2"'),
+        ("a.sh", 'pwd="/tmp"'),
+        ("a.html", '<input type="password" name="pw">'),
+        ("a.py", 'token = "abcde"'),
+        ("a.py", 'bypass = "moses"'),
+        ("notes.md", "password: short"),
+    ],
+)
+def test_short_values_that_are_not_passwords(path, line):
+    assert warnings(line, path) == []

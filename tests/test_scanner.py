@@ -322,3 +322,36 @@ def test_short_sample_words_only_warn(value):
 )
 def test_short_values_that_are_not_passwords(path, line):
     assert warnings(line, path) == []
+
+
+def test_envrc_is_read_as_a_settings_file():
+    assert warnings(f"export DB_PASSWORD={V}", ".envrc") == [("secret-variable", False)]
+    assert scan_filename(".envrc") is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"curl -u admin:{V} https://example.com",
+        f'curl -s --user "admin:{V}" https://example.com',
+        f"curl https://example.com -uadmin:{V}",
+        f"RUN curl --user=admin:{V} https://example.com",
+    ],
+)
+def test_curl_passwords_block(line):
+    assert warnings(line, "deploy.sh") == [("curl-password", False)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "curl -u $USER:$PASS https://example.com",
+        'curl -u "admin:${PASS}" https://example.com',
+        "curl -u username:password https://example.com",
+        "curl -u admin https://example.com:8080/path",
+        "curl -u admin: https://example.com",
+        "curl https://example.com && docker run -u 1000:1000 app",
+    ],
+)
+def test_harmless_curl_is_ignored(line):
+    assert warnings(line, "deploy.sh") == []

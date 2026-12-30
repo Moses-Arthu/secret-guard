@@ -105,6 +105,16 @@ RULES = [
         check=is_real_value,
     ),
     Rule(
+        "curl-password",
+        "Password typed into a curl command",
+        re.compile(
+            r"\bcurl\s[^|;&]{0,300}?(?<=\s)(?:-u|--user)[=\s]{0,3}[\"']?[^\s:\"'$]{1,80}:"
+            r"(?P<secret>[^\s\"'$]{3,})"
+        ),
+        check=lambda value: is_real_value(value)
+        and value.lower() not in ("password", "passwd", "pass", "token", "secret"),
+    ),
+    Rule(
         "azure-storage-key",
         "Azure storage key",
         # The excluded key is the public one built into Microsoft's local emulator.
@@ -208,7 +218,7 @@ SURE_ANYWHERE = [
 ]
 
 CONFIG_FILES = (
-    ".env", ".env.*", "*.env", "*.ini", "*.cfg", "*.conf", "*.properties", "*.yml", "*.yaml",
+    ".env", ".env.*", "*.env", ".envrc", "*.ini", "*.cfg", "*.conf", "*.properties", "*.yml", "*.yaml",
     "*.tfvars", "*.sh", "dockerfile*",
 )
 

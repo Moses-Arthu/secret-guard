@@ -7,6 +7,8 @@ from typing import Dict, Iterable, Iterator, List, Tuple
 
 Lines = List[Tuple[int, str]]
 
+BINARY_CHECK_SIZE = 8192
+
 
 class GitError(Exception):
     pass
@@ -45,17 +47,51 @@ def _header_path(raw: bytes) -> str:
     return raw[2:].decode("utf-8", "replace")  # drop "b/"
 
 
-def iter_diff(diff: Iterable[bytes]) -> Iterator[Tuple[str, str, int, str]]:
-    """Yield (commit, path, line number, text) for each added line.
+def is_binary(start: bytes) -> bool:
+    """Decide from the content, as Git does by default. Never trust .gitattributes for this."""
+    # UTF-16 text is full of zero bytes, but announces itself with one of these marks.
+    return b"\0" in start[:BINARY_CHECK_SIZE] and not start.startswith((b"\xff\xfe", b"\xfe\xff"))
+
+
+def decode(data: bytes) -> str:
+    """Read text as UTF-8, or as UTF-16, which older Windows PowerShell writes.
+
+    Dropping the zero bytes turns UTF-16 into plain letters. It also works on a single
+    line taken from the middle of a file, where a real UTF-16 decoder would fail.
+    """
+    for mark in (b"\xff\xfe", b"\xfe\xff", b"\xef\xbb\xbf"):
+        if data.startswith(mark):
+            data = data[len(mark):]
+    return data.replace(b"\0", b"").decode("utf-8", "replace")
+
+
+def _blob_is_binary(root: Path, blob: str, path: str) -> bool:
+    with subprocess.Popen(
+        ["git", "cat-file", "blob", blob], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as process:
+        start = process.stdout.read(BINARY_CHECK_SIZE)
+        process.kill()  # the start is enough, and the file may be huge
+    if not start and (root / path).is_file():  # not staged yet, so Git has no copy
+        with open(root / path, "rb") as file:
+            start = file.read(BINARY_CHECK_SIZE)
+    return is_binary(start)
+
+
+def iter_diff(diff: Iterable[bytes], root: Path) -> Iterator[Tuple[str, str, int, str]]:
+    """Yield (commit, path, line number, text) for each added line, skipping binary files.
 
     The commit is only set for `git log` output that marks commits with a NUL byte.
     """
     commit, path, number, old_left, new_left = "", "", 0, 0, 0
+    blob, binary = "", None  # None means not checked yet
     for raw in diff:
         raw = raw.rstrip(b"\n")
         if old_left > 0 or new_left > 0:  # inside a hunk
             if raw.startswith(b"+"):
-                yield commit, path, number, raw[1:].decode("utf-8", "replace")
+                if binary is None and b"\0" in raw:
+                    binary = _blob_is_binary(root, blob, path)
+                if not binary:
+                    yield commit, path, number, decode(raw[1:])
                 number, new_left = number + 1, new_left - 1
             elif raw.startswith(b"-"):
                 old_left -= 1
@@ -63,6 +99,8 @@ def iter_diff(diff: Iterable[bytes]) -> Iterator[Tuple[str, str, int, str]]:
                 number, old_left, new_left = number + 1, old_left - 1, new_left - 1
         elif raw.startswith(b"\0"):
             commit = raw[1:].decode("ascii")
+        elif raw.startswith(b"index "):
+            blob, binary = raw.split()[1].partition(b"..")[2].decode("ascii"), None
         elif raw.startswith(b"+++ "):
             path = _header_path(raw[4:])
         else:
@@ -75,17 +113,21 @@ def iter_diff(diff: Iterable[bytes]) -> Iterator[Tuple[str, str, int, str]]:
 
 DIFF_OPTIONS = (
     "-U0", "--no-renames", "--diff-filter=ACMT", "--no-color", "--no-ext-diff", "--no-textconv",
-    "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
+    # Without --text, a .gitattributes line such as "*.py -diff" would hide changes from the scan.
+    "--text", "--full-index", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
 )
 
 
-def staged_files(root: Path) -> Iterator[Tuple[str, Lines]]:
-    """Yield each staged file with its added lines, as staged rather than as on disk."""
-    names = _names(
-        git("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMT", cwd=root)
-    )
+def changed_files(root: Path, staged: bool = True) -> Iterator[Tuple[str, Lines]]:
+    """Yield each changed file with its added lines.
+
+    With staged=True, these are the staged changes, as staged rather than as on disk.
+    With staged=False, these are the changes to tracked files that are not staged yet.
+    """
+    diff = ("diff", "--cached") if staged else ("diff",)
+    names = _names(git(*diff, "--name-only", "-z", "--no-renames", "--diff-filter=ACMT", cwd=root))
     added: Dict[str, Lines] = {}
-    for _, path, number, text in iter_diff(git("diff", "--cached", *DIFF_OPTIONS, cwd=root).split(b"\n")):
+    for _, path, number, text in iter_diff(git(*diff, *DIFF_OPTIONS, cwd=root).split(b"\n"), root):
         added.setdefault(path, []).append((number, text))
     for name in names:
         yield name, added.get(name, [])
@@ -102,6 +144,15 @@ def untracked_files(root: Path) -> List[str]:
     return _names(git("ls-files", "-o", "--exclude-standard", "-z", cwd=root))
 
 
+def uncommitted(root: Path, path: str, staged_counts: bool) -> bool:
+    """True if the file on disk differs from the last commit, is new, or is ignored by Git.
+
+    With staged_counts=False, changes that are already staged are not reported.
+    """
+    status = git("status", "--porcelain", "--ignored", "--", path, cwd=root)
+    return bool(status) and (staged_counts or status[1:2] != b" ")
+
+
 def tracked_files(root: Path) -> Iterator[Tuple[str, Lines]]:
     """Yield every tracked file with all its lines. Binary files get no lines."""
     for name in _names(git("ls-files", "-z", cwd=root)):
@@ -109,7 +160,7 @@ def tracked_files(root: Path) -> Iterator[Tuple[str, Lines]]:
         if file.is_symlink() or not file.is_file():
             continue
         data = file.read_bytes()
-        text = "" if b"\0" in data[:8192] else data.decode("utf-8", "replace")
+        text = "" if is_binary(data) else decode(data)
         yield name, list(enumerate(text.split("\n"), 1))
 
 
@@ -143,6 +194,6 @@ def history_lines(root: Path) -> Iterator[Tuple[str, str, int, str]]:
     command = ["git", *_LOG, "--format=%x00%h, %ad", "-p", *DIFF_OPTIONS]
     # Read as a stream, because a full history can be larger than memory.
     with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE) as process:
-        yield from iter_diff(process.stdout)
+        yield from iter_diff(process.stdout, root)
     if process.returncode:
         raise GitError("git log failed")

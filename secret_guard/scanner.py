@@ -71,6 +71,31 @@ def vague_variables(path: str, line: str):
     return (match for match in matches if _has_digit(match["secret"]))
 
 
+def short_passwords(path: str, line: str):
+    """Yield (warn, match) for passwords too short for the other checks."""
+    matches = [match for pattern in patterns.SHORT_ANYWHERE for match in pattern.finditer(line)]
+    if _matches(path, patterns.CONFIG_FILES):
+        matches += patterns.SHORT_UNQUOTED.finditer(line)
+    for match in matches:
+        if not patterns.NOT_A_PASSWORD.fullmatch(match["secret"]):
+            yield bool(patterns.SAMPLE_WORD.fullmatch(match["secret"])), match
+
+
+def possible_passwords(path: str, line: str):
+    """Yield (description, match) for values that might be passwords."""
+    for match in patterns.SPACED_PASSWORD.finditer(line):
+        if patterns.is_spaced_password(match["secret"]):
+            yield "Possible password with spaces", match
+    if _matches(path, patterns.TEXT_FILES):
+        match = patterns.TEXT_PASSWORD.search(line)
+        if (
+            match
+            and not patterns.HARMLESS_NAME.search(match["name"])
+            and patterns.is_text_password(match["name"], match["sign"], match["secret"])
+        ):
+            yield "Possible password in a text file", match
+
+
 def _has_digit(text: str) -> bool:
     return any(c.isdigit() for c in text)
 
@@ -89,6 +114,14 @@ def _candidates(path: str, line: str, rules: Sequence[patterns.Rule]):
         yield "secret-variable", "Sensitive variable with a hardcoded value", match["name"], False, match
     for match in vague_variables(path, line):
         yield "possible-secret", "Variable that may hold a secret", match["name"], True, match
+
+    for warn, match in short_passwords(path, line):
+        if warn:
+            yield "possible-password", "Password that looks like an example", match["name"], True, match
+        else:
+            yield "secret-variable", "Sensitive variable with a hardcoded value", match["name"], False, match
+    for reason, match in possible_passwords(path, line):
+        yield "possible-password", reason, match["name"], True, match
 
     if not generated:
         for match in entropy.find_random_strings(line):

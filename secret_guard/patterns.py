@@ -105,6 +105,16 @@ RULES = [
         check=is_real_value,
     ),
     Rule(
+        "curl-password",
+        "Password typed into a curl command",
+        re.compile(
+            r"\bcurl\s[^|;&]{0,300}?(?<=\s)(?:-u|--user)[=\s]{0,3}[\"']?[^\s:\"'$]{1,80}:"
+            r"(?P<secret>[^\s\"'$]{3,})"
+        ),
+        check=lambda value: is_real_value(value)
+        and value.lower() not in ("password", "passwd", "pass", "token", "secret"),
+    ),
+    Rule(
         "azure-storage-key",
         "Azure storage key",
         # The excluded key is the public one built into Microsoft's local emulator.
@@ -119,6 +129,28 @@ RULES = [
     Rule("npm-token", "npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
     Rule("pypi-token", "PyPI token", re.compile(r"\bpypi-[\w-]{50,}")),
     Rule("docker-token", "Docker token", re.compile(r"\bdckr_[po]at_[\w-]{20,}")),
+    Rule(
+        "flutterwave-key",
+        "Flutterwave secret key",
+        # developer.flutterwave.com/docs/authentication: FLWSECK_TEST-<32 characters>-X,
+        # and only test keys have _TEST. Public keys (FLWPUBK) are safe to share.
+        re.compile(r"\bFLWSECK(?:_TEST)?-[A-Za-z0-9]{32}-"),
+        check=lambda value: "X" * 32 not in value.upper(),
+    ),
+    Rule(
+        "sendgrid-key",
+        "SendGrid API key",
+        # Twilio's API reference: SG.<id>.<secret>, always 69 characters long.
+        re.compile(r"\bSG\.[\w-]{1,64}\.[\w-]{1,64}(?![\w-])"),
+        check=lambda value: len(value) == 69,
+    ),
+    Rule(
+        "telegram-token",
+        "Telegram bot token",
+        # core.telegram.org/bots/api gives examples, not a length: 6 to 10 digits, a colon,
+        # then 34 characters. Tokens in use have 35, so both are accepted.
+        re.compile(r"(?:(?<![\w-])|(?<=/bot))\d{6,12}:[\w-]{34,35}(?![\w-])"),
+    ),
     Rule(
         "card-number",
         "Payment card number",
@@ -186,9 +218,83 @@ SURE_ANYWHERE = [
 ]
 
 CONFIG_FILES = (
-    ".env", ".env.*", "*.env", "*.ini", "*.cfg", "*.conf", "*.properties", "*.yml", "*.yaml",
+    ".env", ".env.*", "*.env", ".envrc", "*.ini", "*.cfg", "*.conf", "*.properties", "*.yml", "*.yaml",
     "*.tfvars", "*.sh", "dockerfile*",
 )
+
+# --- Short passwords, 3 to 5 characters. Only for names that end in a password word. ---
+
+_PASSWORD_NAME = (
+    r"(?P<name>(?:[\w.-]{0,40}(?:password|passwd|passphrase|pwd)"
+    r"|(?:[\w.-]{0,40}[._-])?pass)\d*)"
+)
+_SHORT = r"(?P<secret>[^\s\"'`<>#/.(){}$][^\s\"'`<>#/(){}$]{2,4})"
+SHORT_ANYWHERE = [
+    re.compile(pattern)
+    for pattern in (
+        r"(?i)(?<![\w.-])" + _PASSWORD_NAME + r"[\"']?\]?\s*(?::\s*\w+\s*)?(?::=|=>|=|:)\s*"
+        r"[bru]?(?P<quote>[\"'`])" + _SHORT + r"(?P=quote)",
+        r"(?i)\.(?:set|with)" + _PASSWORD_NAME + r"\(\s*\"" + _SHORT + r"\"\s*\)",
+        r"(?i)<" + _PASSWORD_NAME + r">" + _SHORT + r"</",
+    )
+]
+SHORT_UNQUOTED = re.compile(
+    r"(?i)^\s*(?:export\s+|env\s+|arg\s+|-\s+)?" + _PASSWORD_NAME + r"\s*[=:]\s*" + _SHORT
+    + r"\s*(?:#.*)?$"
+)
+NOT_A_PASSWORD = re.compile(r"(?i)true|false|none|null|nil|text|x+|\*+|[\^~]?\d+(?:\.[\dx]+)+")
+# Usually an example, so these only warn.
+SAMPLE_WORD = re.compile(r"(?i)test\d*|foo|bar|baz|abc|pass\d*|pwd\d*")
+
+# --- Possible passwords. These only warn, because ordinary writing looks similar. ---
+
+# A quoted value with spaces and a digit. The name must end in a password word, so that
+# PASSWORD_ERROR = "Wrong answer 3 times" does not count.
+SPACED_PASSWORD = re.compile(
+    r"(?i)(?<![\w.-])(?P<name>(?:[\w.-]{0,40}(?:password|passwd|passphrase|pwd)"
+    r"|(?:[\w.-]{0,40}[._-])?pass)\d*)[\"']?\]?\s*(?::\s*\w+\s*)?(?::=|=>|=|:)\s*"
+    r"[bru]?(?P<quote>[\"'`])(?P<secret>(?:(?!(?P=quote)).){6,80})(?P=quote)"
+)
+# Words found in messages about passwords, such as "Must be at least 8 characters".
+_MESSAGE_WORDS = re.compile(
+    r"(?i)\b(?:must|should|please|enter|use|your|password|passphrase|characters?|chars|letters"
+    r"|digits|numbers|least|minimum|maximum|required|invalid|incorrect|wrong|expire[sd]?"
+    r"|minutes|hours|days)\b"
+)
+# "${FIRST} and 2", or a string joined from parts: "password='" + value + "'"
+_FILLED_IN_LATER = re.compile(r"\{[\w.]*\}|%[sd]|[\"'`]\s*\+|\+\s*[\"'`]")
+
+
+def is_spaced_password(value: str) -> bool:
+    return (
+        " " in value.strip()
+        and any(char.isdigit() for char in value)
+        and not value.rstrip().endswith((".", "?", ":"))
+        and not _MESSAGE_WORDS.search(value)
+        and not _FILLED_IN_LATER.search(value)
+    )
+
+
+# A whole line such as password=value in notes, including Markdown: - **Password:** value
+TEXT_FILES = ("*.txt", "*.md")
+TEXT_PASSWORD = re.compile(
+    r"(?i)^[\s>*`-]*(?:export\s+|set\s+)?(?P<name>" + _SURE_NAME + r")[*`]*\s*"
+    r"(?P<sign>[=:])(?!=)[*`]*\s*(?P<secret>[^\s\"'`]{6,})[*`]*\s*$"
+)
+
+
+# Code examples: get_password(...), settings.DB_PASSWORD
+_CODE = re.compile(r"[A-Za-z_][\w.]*\(.*|[A-Za-z_]+(?:\.[A-Za-z_]+)+,?")
+
+
+def is_text_password(name: str, sign: str, value: str) -> bool:
+    if not is_real_value(value) or _CODE.fullmatch(value):
+        return False
+    if value.rstrip(",;").lower() == name.lower():  # password = PASSWORD
+        return False
+    # "Password: required" is ordinary writing, so after a colon ask for a digit.
+    return sign == "=" or any(char.isdigit() for char in value)
+
 
 # Names that mention a secret without holding one: token_url, max_tokens, public_key
 HARMLESS_NAME = re.compile(

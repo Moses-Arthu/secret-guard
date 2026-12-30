@@ -38,6 +38,11 @@ def rules(line, path="app.py"):
         ("npm" + "_" + "aB3d" * 9, "npm-token"),
         ("pypi" + "-" + "AgEIcHlwaS5v" * 6, "pypi-token"),
         ("dckr" + "_pat_" + "aB3" * 9, "docker-token"),
+        ("FLWSECK" + "-" + "a1b2" * 8 + "-X", "flutterwave-key"),
+        ("FLWSECK" + "_TEST-" + "a1b2" * 8 + "-X", "flutterwave-key"),
+        ("SG" + "." + "aB3-_x" * 3 + "aB3d." + "aB3-_x" * 7 + "Z.", "sendgrid-key"),
+        ("BOT_TOKEN = '110201543" + ":AAHdq" + "TcvCH1vGWJxfSeof" + "SAs0K5PALDsaw'", "telegram-token"),
+        ("api.telegram.org/bot4839574812" + ":AAF-" + "a1B2_" * 6 + "x/getMe", "telegram-token"),
         ("card 4539 1488 " + "0343 6467.", "card-number"),
         ('x = "' + "q7Rz2LmX9vKp" + "4TnB8wYc3HdF" + '"', "random-string"),
     ],
@@ -61,6 +66,14 @@ def test_finds_secrets_once(line, rule):
         "card 4242 4242 4242 4242",
         "card 4539 1488 " + "0343 6468",
         "ts = 1766478840000",
+        "FLWSECK_TEST-" + "X" * 32 + "-X",
+        "FLWPUBK_TEST-" + "a1b2" * 8 + "-X",
+        "SG.xxxxxxxx.yyyyyyyy",
+        "SG." + "a1B2" * 3 + "." + "a1B2" * 5,
+        "import SG.component.name",
+        "clm12345:Agency" + "IdentificationCodeContentType",
+        "12345678:" + "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12",
+        "10:30:45 started, 123456:done",
         'key = "username"',
         'sort_key = "created_at"',
         'tokenizer = "bert-base-uncased"',
@@ -74,10 +87,11 @@ def test_ignores_ordinary_code(line):
     assert rules(line) == []
 
 
-def test_unquoted_values_only_count_in_config_files():
+def test_unquoted_values_block_in_config_files_and_warn_in_text_files():
     line = "DB_PASSWORD=" + "hunter22"
     assert rules(line, "settings.ini") == ["secret-variable"]
-    assert rules(line, "notes.md") == []
+    assert rules(line, "notes.md") == ["possible-password"]
+    assert rules(line, "app.py") == []
 
 
 @pytest.mark.parametrize("path", [".env", "app/.env.production", "certs/server.pem", "id_rsa"])
@@ -95,6 +109,8 @@ def test_secret_is_never_shown_in_full():
     finding = scan_lines("a.py", [(1, AWS)])[0]
     assert finding.preview == "AKIA****"
     assert AWS not in repr(finding)
+    flutterwave = scan_lines("a.py", [(1, "FLWSECK" + "-" + "a1b2" * 8 + "-X")])[0]
+    assert flutterwave.preview == "FLWS****"
 
 
 @pytest.mark.parametrize(
@@ -179,3 +195,163 @@ def test_java_get_connection():
 )
 def test_safe_java_is_ignored(path, line):
     assert rules(line, path) == []
+
+
+def warnings(line, path="app.py"):
+    return [(f.rule, f.warn) for f in scan_lines(path, [(1, line)])]
+
+
+POSSIBLE = [("possible-password", True)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "DB_PASSWORD = " + '"my dog is Rex 2024"',
+        "dbPassword: String = " + "'my dog is Rex 2024';",
+        '{"password": ' + '"blue Tiger 77"}',
+        "passphrase = " + '"it\'s Rex 2024"',
+        "SMTP_PASS=" + '"two words9"',
+    ],
+)
+def test_passwords_with_spaces_warn(line):
+    assert warnings(line) == POSSIBLE
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'password = "Enter your password"',
+        '"password": "Must be at least 8 characters"',
+        '"password": "Use 12 or more letters and numbers"',
+        'password = "The password expires in 30 days."',
+        'PASSWORD_ERROR = "Wrong answer 3 times"',
+        'password_hint = "my dog is Rex 2024"',
+        'password = "${FIRST} and 2"',
+        """sql = "password='" + value1 + "' AND id = 2" """,
+        'password = "correct horse battery staple"',  # no digit, so it reads like a sentence
+        'title = "my dog is Rex 2024"',
+        'password = ""; note = "room 2024 b"',
+    ],
+)
+def test_sentences_about_passwords_are_ignored(line):
+    assert warnings(line) == []
+
+
+@pytest.mark.parametrize("path", ["notes.txt", "docs/README.md"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "password=" + "hunter22", "DB_PASSWORD = " + "correcthorse", "- API_KEY=" + "hunter22xyz",
+        "Password: " + "Summer2024", "**Password:** " + "Summer2024", "> `password=" + "hunter22`",
+        "export DB_PASS=" + "hunter22",
+    ],
+)
+def test_unquoted_values_in_text_files_warn(path, line):
+    assert warnings(line, path) == POSSIBLE
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Password: required",
+        "Password: must have 8 characters",
+        "The password is stored in the vault.",
+        "Set password=value in the config file, then restart.",
+        "Use a strong password = fewer problems in 2024",
+        "## Password reset",
+        "Secret: optional",
+        "password=",
+        "password=<your-password>",
+        "API_KEY=your-real-key",
+        "DB_PASSWORD=${DB_PASSWORD}",
+        "token-bucket==0.3.0",
+        "MAX_TOKENS=128000",
+        "Token expiry: 30days",
+        "SECRET_KEY = f.read().strip()",
+        "password2 = forms.CharField(",
+        "password = PASSWORD",
+        "password=password,",
+        "password = settings.DB_PASSWORD",
+    ],
+)
+def test_ordinary_text_is_ignored(line):
+    assert warnings(line, "notes.md") == []
+    assert warnings(line, "requirements.txt") == []
+
+
+SHORT = "mo" + "ses"
+
+
+@pytest.mark.parametrize(
+    "path, line",
+    [
+        ("App.java", f'String password = "{SHORT}";'),
+        ("a.py", f"DB_PASSWORD = '{SHORT}'"),
+        ("a.json", f'"smtp_pass": "{SHORT}"'),
+        ("App.java", f'config.setPassword("{SHORT}");'),
+        ("settings.xml", f"<password>{SHORT}</password>"),
+        ("application.properties", f"spring.datasource.password={SHORT}"),
+        ("application.yml", "  password: ro" + "ot"),
+    ],
+)
+def test_short_passwords_block(path, line):
+    assert warnings(line, path) == [("secret-variable", False)]
+
+
+@pytest.mark.parametrize("value", ["te" + "st", "fo" + "o", "pa" + "ss"])
+def test_short_sample_words_only_warn(value):
+    assert warnings(f'password = "{value}"') == POSSIBLE
+
+
+@pytest.mark.parametrize(
+    "path, line",
+    [
+        ("docker-compose.yml", "- MYSQL_ALLOW_EMPTY_PASSWORD=true"),
+        ("a.py", 'password = "none"'),
+        ("a.py", 'password = "xxx"'),
+        ("a.py", 'password = ""'),
+        ("package.json", '"pbkdf2-password": "1.2.1"'),
+        ("package.json", '"pbkdf2-password": "^1.2"'),
+        ("a.sh", 'pwd="/tmp"'),
+        ("a.html", '<input type="password" name="pw">'),
+        ("a.py", 'token = "abcde"'),
+        ("a.py", 'bypass = "moses"'),
+        ("notes.md", "password: short"),
+    ],
+)
+def test_short_values_that_are_not_passwords(path, line):
+    assert warnings(line, path) == []
+
+
+def test_envrc_is_read_as_a_settings_file():
+    assert warnings(f"export DB_PASSWORD={V}", ".envrc") == [("secret-variable", False)]
+    assert scan_filename(".envrc") is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"curl -u admin:{V} https://example.com",
+        f'curl -s --user "admin:{V}" https://example.com',
+        f"curl https://example.com -uadmin:{V}",
+        f"RUN curl --user=admin:{V} https://example.com",
+    ],
+)
+def test_curl_passwords_block(line):
+    assert warnings(line, "deploy.sh") == [("curl-password", False)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "curl -u $USER:$PASS https://example.com",
+        'curl -u "admin:${PASS}" https://example.com',
+        "curl -u username:password https://example.com",
+        "curl -u admin https://example.com:8080/path",
+        "curl -u admin: https://example.com",
+        "curl https://example.com && docker run -u 1000:1000 app",
+    ],
+)
+def test_harmless_curl_is_ignored(line):
+    assert warnings(line, "deploy.sh") == []

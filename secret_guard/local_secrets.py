@@ -41,7 +41,7 @@ def load(root: Path) -> List[Rule]:
         file = root / path
         if not file.is_file() or file.stat().st_size > MAX_SIZE:
             continue
-        for line in file.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in git_utils.decode(file.read_bytes()).splitlines():
             for match in [*sure_variables(path, line), *vague_variables(path, line)]:
                 value, name = match["secret"], match["name"]
                 if _is_distinctive(value) and value not in rules:

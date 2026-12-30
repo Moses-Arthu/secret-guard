@@ -1,6 +1,8 @@
 """Runs real commits in a temporary repo."""
 
+import random
 import subprocess
+import zipfile
 
 import pytest
 
@@ -233,3 +235,179 @@ def test_java_fix_advice(repo, capsys):
     message = capsys.readouterr().err
     assert 'use System.getenv("DB_PASSWORD") and set DB_PASSWORD as' in message
     assert "use ${SPRING_MAIL_PASSWORD} and set SPRING_MAIL_PASSWORD as" in message
+
+
+@pytest.mark.parametrize("attribute", ["-diff", "binary"])
+def test_gitattributes_cannot_hide_changes(repo, capsys, attribute):
+    (repo / ".gitattributes").write_text(f"*.py {attribute}\n")
+    (repo / "a.py").write_text("x = 1\n" + SECRET_LINE)
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    assert "Line 2" in capsys.readouterr().err
+
+    git("commit", "-m", "x")
+    git("rm", "a.py")
+    git("commit", "-m", "remove")
+    assert main(["scan", "--history"]) == 1
+    assert "FILE: a.py" in capsys.readouterr().err
+
+
+def test_binary_files_can_be_committed(repo):
+    main(["install"])
+    noise = random.Random(1).randbytes(200_000)
+    # Text inside a binary file, as in a database or compiled class.
+    inside = b"\0" + SECRET_LINE.encode() + b"\0"
+    (repo / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + noise + inside)
+    with zipfile.ZipFile(repo / "app.jar", "w", zipfile.ZIP_DEFLATED) as jar:
+        jar.writestr("noise.bin", noise)
+    git("add", ".")
+    result = git("commit", "-m", "add binary files")
+    assert result.returncode == 0, result.stderr
+    assert "WARNING" not in result.stderr
+
+    (repo / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + noise[::-1])
+    assert git("commit", "-am", "change a binary file").returncode == 0
+    assert main(["scan", "--history"]) == 0
+
+
+def test_a_stray_nul_byte_does_not_hide_a_text_file(repo):
+    (repo / "a.py").write_text("# padding\n" * 1000 + "\0\n" + SECRET_LINE)
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+
+
+ALLOW_CONFIG = "path: config.py | reason: fake\n"
+
+
+def test_allowed_findings_are_counted(repo, capsys):
+    (repo / "config.py").write_text(SECRET_LINE + "API_KEY = " + '"winter33abc"\n')
+    (repo / ".secretguardignore").write_text(ALLOW_CONFIG)
+    git("add", ".")
+    git("commit", "-m", "x")
+    for mode in ("--all", "--history"):
+        assert main(["scan", mode]) == 0
+        message = capsys.readouterr().err
+        assert "2 findings were allowed by .secretguardignore" in message
+        assert "no other secrets found" in message
+        assert "uncommitted" not in message
+
+
+def test_no_count_when_nothing_was_allowed(repo, capsys):
+    (repo / "config.py").write_text(SECRET_LINE)
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    assert "allowed by" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("state", ["new", "changed", "ignored by Git"])
+def test_notice_when_the_allowlist_is_not_committed(repo, capsys, state):
+    allowlist = repo / ".secretguardignore"
+    if state == "changed":
+        allowlist.write_text("# nothing allowed\n")
+        git("add", ".")
+        git("commit", "-m", "x")
+    elif state == "ignored by Git":
+        (repo / ".gitignore").write_text(".secretguardignore\n")
+    (repo / "config.py").write_text(SECRET_LINE)
+    git("add", "config.py")
+    allowlist.write_text(ALLOW_CONFIG)
+    for mode in ("--staged", "--all"):
+        assert main(["scan", mode]) == 0
+        message = capsys.readouterr().err
+        assert "1 finding was allowed by .secretguardignore" in message
+        assert "NOTICE: .secretguardignore has uncommitted changes" in message
+
+
+def test_one_notice_is_enough_when_the_allowlist_is_in_the_commit(repo, capsys):
+    (repo / ".secretguardignore").write_text(ALLOW_CONFIG)
+    git("add", ".")
+    main(["scan", "--staged"])
+    message = capsys.readouterr().err
+    assert "this commit changes .secretguardignore" in message
+    assert "uncommitted" not in message
+
+
+@pytest.fixture
+def changed(repo):
+    """A repo where a tracked file has a secret that is not staged."""
+    (repo / "a.py").write_text("x = 1\n")
+    (repo / "b.py").write_text("y = 1\n")
+    git("add", ".")
+    git("commit", "-m", "start")
+    (repo / "a.py").write_text(SECRET_LINE)
+    return repo
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["-am", "x"], ["-a", "-m", "x"], ["--all", "-m", "x"], ["-m", "x", "a.py"],
+        ["-m", "x", "--", "a.py"], ["-qam", "x"], ["-m", "x", "--only", "a.py"],
+    ],
+)
+def test_safe_commit_checks_files_git_adds_by_itself(changed, capsys, arguments):
+    assert main(["commit", *arguments]) == 1
+    assert "FILE: a.py" in capsys.readouterr().err
+    assert commit_count() == 1
+
+
+def test_safe_commit_ignores_secrets_that_are_not_being_committed(changed):
+    (changed / "b.py").write_text("y = 2\n")
+    git("add", "b.py")
+    assert main(["commit", "-m", "only b"]) == 0
+    assert commit_count() == 2
+
+
+def test_safe_commit_checks_staged_files(changed):
+    git("add", ".")
+    assert main(["commit", "-m", "x"]) == 1
+    assert commit_count() == 1
+
+
+def test_safe_commit_passes_on_git_failures(repo):
+    assert main(["commit", "-m", "nothing to commit"]) != 0
+
+
+def test_safe_commit_still_runs_company_hooks(changed, tmp_path_factory):
+    hooks = tmp_path_factory.mktemp("company-hooks")
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\necho ran > company-hook-ran\n")
+    hook.chmod(0o755)
+    git("config", "core.hooksPath", str(hooks))
+    git("checkout", "a.py")
+    (changed / "b.py").write_text("y = 2\n")
+    assert main(["commit", "-am", "clean"]) == 0
+    assert (changed / "company-hook-ran").exists()
+
+
+def test_safe_commit_allows_changed_binary_files(repo):
+    start = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+    (repo / "photo.png").write_bytes(start + b"\0one")
+    git("add", ".")
+    git("commit", "-m", "x")
+    (repo / "photo.png").write_bytes(start + b"\0two\n" + SECRET_LINE.encode())
+    assert main(["commit", "-am", "new photo"]) == 0
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-8-sig"])
+def test_files_written_by_windows_powershell_are_read(repo, capsys, encoding):
+    text = "DB_PASSWORD=" + "hunter22xyz\nx=1\n"
+    data = text.encode(encoding)
+    if encoding == "utf-16-be":
+        data = b"\xfe\xff" + data
+    (repo / "settings.ini").write_bytes(data)
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    assert "Line 1: Sensitive variable" in capsys.readouterr().err
+    assert main(["scan", "--all"]) == 1
+    git("commit", "-m", "x")
+    assert main(["scan", "--history"]) == 1
+
+
+def test_real_values_are_read_from_a_powershell_env_file(repo, capsys):
+    (repo / ".gitignore").write_text(".env\n")
+    (repo / ".env").write_bytes(("DB_PASSWORD=" + "hunter22xyz\n").encode("utf-16"))
+    (repo / "a.txt").write_text("call it hunter22" + "xyz\n")
+    git("add", ".")
+    assert main(["scan", "--staged"]) == 1
+    assert "Real value of DB_PASSWORD" in capsys.readouterr().err
